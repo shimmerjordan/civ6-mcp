@@ -65,6 +65,10 @@ publish = [
     "mlcroissant>=1.1",
     "httpx>=0.28",
 ]
+gui = [
+    "pywebview>=5.3",
+    "pywinpty>=2.0; sys_platform == 'win32'",
+]
 
 [project.urls]
 Homepage = "https://github.com/lmwilki/civ6-mcp"
@@ -72,6 +76,7 @@ Repository = "https://github.com/lmwilki/civ6-mcp"
 
 [project.scripts]
 civ-mcp = "civ_mcp.server:main"
+civ-mcp-gui = "civ_mcp.gui.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/civ_mcp"]

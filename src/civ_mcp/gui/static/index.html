@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Civ 6 MCP Advisor · agy</title>
+  <link rel="stylesheet" href="/static/vendor/xterm.css" />
+  <style>
+    :root {
+      --bg-root: #0d121a;
+      --bg-bar: #141b26;
+      --bg-panel: #111823;
+      --bg-card: #182231;
+      --bg-input: #0c1118;
+      --border: #263449;
+      --gold: #d8b262;
+      --gold-soft: rgba(216, 178, 98, 0.16);
+      --accent: #4aa3ff;
+      --green: #38c980;
+      --amber: #f0ad4e;
+      --red: #e06c75;
+      --text: #e6edf5;
+      --muted: #8b9bb0;
+      --radius: 7px;
+      --font-ui: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    *::-webkit-scrollbar { width: 6px; height: 6px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: #29384e; border-radius: 999px; }
+    *::-webkit-scrollbar-thumb:hover { background: #3d5270; }
+    .xterm-viewport { overflow-x: hidden !important; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-root);
+      color: var(--text);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      user-select: none;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* Top Control Bar */
+    .topbar {
+      height: 40px;
+      flex: 0 0 40px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .topbar::-webkit-scrollbar { display: none; }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      color: var(--gold);
+      white-space: nowrap;
+      letter-spacing: 0.2px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .badge-ro {
+      background: rgba(56, 201, 128, 0.14);
+      color: var(--green);
+      border-color: rgba(56, 201, 128, 0.35);
+    }
+    .badge-full {
+      background: rgba(240, 173, 78, 0.16);
+      color: var(--amber);
+      border-color: rgba(240, 173, 78, 0.4);
+    }
+    .badge-turn {
+      background: var(--gold-soft);
+      color: var(--gold);
+      border-color: rgba(216, 178, 98, 0.35);
+    }
+
+    .spacer { flex: 1; min-width: 6px; }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .btn:hover { background: #213045; border-color: #3a4f6d; }
+    .btn.active {
+      background: var(--gold-soft);
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+    .btn.primary {
+      background: rgba(74, 163, 255, 0.18);
+      border-color: rgba(74, 163, 255, 0.55);
+      color: #8cc6ff;
+    }
+    .btn.primary:hover { background: rgba(74, 163, 255, 0.28); }
+
+    .opacity-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--muted);
+      font-size: 11px;
+      white-space: nowrap;
+      padding: 0 4px;
+    }
+    .opacity-wrap input[type="range"] {
+      width: 66px;
+      accent-color: var(--gold);
+      cursor: pointer;
+    }
+
+    /* Main Split Body */
+    .main {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      width: 100%;
+    }
+
+    /* Collapsible Settings Sidebar */
+    .sidebar {
+      width: 286px;
+      flex: 0 0 286px;
+      background: var(--bg-panel);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: width 0.15s ease, padding 0.15s ease;
+    }
+    .sidebar.collapsed {
+      width: 0;
+      flex-basis: 0;
+      padding: 0;
+      border-right: none;
+      overflow: hidden;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--gold);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .field label {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .check-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .check-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--gold);
+      cursor: pointer;
+    }
+
+    input[type="text"], select {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text);
+      padding: 5px 7px;
+      font-size: 12px;
+      font-family: inherit;
+      outline: none;
+    }
+    input[type="text"]:focus, select:focus {
+      border-color: var(--gold);
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .chip {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #101722;
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--gold); color: var(--gold); }
+
+    .quick-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .quick-btn {
+      width: 100%;
+      justify-content: flex-start;
+      text-align: left;
+      padding: 5px 8px;
+      font-size: 12px;
+      background: #131c29;
+    }
+
+    .src-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11px;
+    }
+    .src-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      line-height: 1.35;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-top: 3px;
+      flex: 0 0 8px;
+      background: #526175;
+    }
+    .dot.on { background: var(--green); box-shadow: 0 0 6px rgba(56, 201, 128, 0.55); }
+    .dot.warn { background: var(--amber); }
+    .src-detail { color: var(--muted); word-break: break-word; }
+    .src-name { color: var(--text); font-weight: 600; }
+
+    /* Embedded Terminal Pane */
+    .terminal-wrap {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: #0b0f16;
+      position: relative;
+    }
+    #terminal {
+      flex: 1 1 auto;
+      width: 100%;
+      height: 100%;
+      padding: 6px 6px 4px 8px;
+      overflow: hidden;
+    }
+    .xterm { height: 100%; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 14px;
+      bottom: 14px;
+      background: #1a2638;
+      border: 1px solid var(--gold);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 0.18s, transform 0.18s;
+      z-index: 999;
+      max-width: 380px;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="brand">🏛️ Civ6 Advisor</div>
+      <span id="modeBadge" class="badge badge-ro">只读顾问</span>
+      <span id="turnBadge" class="badge badge-turn">T?</span>
+
+      <div class="spacer"></div>
+
+      <button id="pinBtn" class="btn active" title="切换窗口始终置顶">📌 置顶</button>
+
+      <div class="opacity-wrap" title="调整窗口透明度（覆盖在游戏上方时非常实用）">
+        <span>透明</span>
+        <input id="opacitySlider" type="range" min="45" max="100" value="96" />
+        <span id="opacityVal">96%</span>
+      </div>
+
+      <button id="toggleSidebarBtn" class="btn" title="折叠或展开左侧设置栏">⚙️ 设置</button>
+      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动 agy">▶ 启动 agy</button>
+      <button id="shellBtn" class="btn" title="重启为干净的 PowerShell 命令行">💻 纯终端</button>
+    </div>
+
+    <div class="main">
+      <aside id="sidebar" class="sidebar">
+        <!-- Quick Prompts -->
+        <div class="card">
+          <div class="card-title">
+            <span>一键发送给 agy</span>
+            <span style="color: var(--muted); font-weight: 400;">直输终端</span>
+          </div>
+          <div class="quick-grid">
+            <button class="btn quick-btn" data-prompt="调用 civ6 的 get_mp_advisor_briefing 分析我当前回合局势，并给出 3 条最优先的操作建议。">📊 本回合局势与策略建议</button>
+            <button class="btn quick-btn" data-prompt="调用 civ6 的 capture_game_screen(region='full') 查看我当前的游戏画面与地形/单位阵型，给出具体战术建议。">📷 截屏分析当前战场</button>
+            <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry(category='trends') 和 get_log_telemetry(category='combat')，复盘近 5 回合产出变化与战况。">⚔️ 近 5 回合趋势与战况</button>
+            <button class="btn quick-btn" data-prompt="调用 civ6 的 get_advisor_sources 检查 5 个数据源当前状态。">🔍 探测 5 通道数据源</button>
+            <button class="btn quick-btn" data-prompt="/usage">📈 查看 Pro 额度 (/usage)</button>
+          </div>
+        </div>
+
+        <!-- MP & Advisor Settings -->
+        <div class="card">
+          <div class="card-title"><span>联机与 MCP 设置</span></div>
+
+          <label class="check-row" title="移除全部写操作、过回合、读档与强杀工具，保障联机零误操作">
+            <span>严格只读模式 (READ_ONLY)</span>
+            <input id="readOnlyChk" type="checkbox" checked />
+          </label>
+
+          <div class="field">
+            <label for="logScopeSel">原生日志视野过滤 (CIV_MCP_LOG_SCOPE)</label>
+            <select id="logScopeSel">
+              <option value="fair">fair — 熟人局公平视野（推荐）</option>
+              <option value="self">self — 仅看自己与公共信息</option>
+              <option value="all">all — 全量无过滤（赛后复盘）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="localPlayerInput">固定本机玩家视角 (昵称 / 文明 / ID)</label>
+            <input id="localPlayerInput" type="text" placeholder="留空自动识别，如 阿丹超温柔 / scythia" />
+            <div id="humanChips" class="chips"></div>
+          </div>
+
+          <button id="saveSyncBtn" class="btn primary" style="justify-content: center;">
+            💾 保存并同步到 agy MCP
+          </button>
+        </div>
+
+        <!-- agy CLI Options -->
+        <div class="card">
+          <div class="card-title">
+            <span>agy 启动选项</span>
+            <button id="refreshModelsBtn" class="btn" style="padding: 1px 6px; font-size: 11px;">刷新模型</button>
+          </div>
+
+          <div class="field">
+            <label for="modelSel">模型 (--model)</label>
+            <select id="modelSel">
+              <option value="">跟随 agy 默认模型</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="effortSel">思考强度 (--effort)</label>
+            <select id="effortSel">
+              <option value="">默认</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
+          </div>
+
+          <label class="check-row">
+            <span>打开窗口自动启动 agy</span>
+            <input id="autoLaunchChk" type="checkbox" checked />
+          </label>
+
+          <div class="row" style="font-size: 12px;">
+            <span style="color: var(--muted);">终端字号 (<span id="fontSizeVal">13</span>px)</span>
+            <input id="fontSizeSlider" type="range" min="11" max="18" value="13" style="width: 110px; accent-color: var(--gold);" />
+          </div>
+        </div>
+
+        <!-- Live Data Sources & Account -->
+        <div class="card">
+          <div class="card-title">
+            <span>数据源与 agy 状态</span>
+            <button id="refreshStatusBtn" class="btn" style="padding: 1px 6px; font-size: 11px;">刷新</button>
+          </div>
+          <div id="sourcesList" class="src-list">
+            <div class="src-detail">正在探测数据源...</div>
+          </div>
+          <div id="agyAccountBox" class="src-detail" style="border-top: 1px solid var(--border); padding-top: 6px; font-size: 11px;"></div>
+          <button id="installModBtn" class="btn" style="justify-content: center; font-size: 11px;">
+            🧩 安装可选 UI 观测 Mod 到游戏目录
+          </button>
+        </div>
+      </aside>
+
+      <main class="terminal-wrap">
+        <div id="terminal"></div>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="/static/vendor/xterm.js"></script>
+  <script src="/static/vendor/addon-fit.js"></script>
+  <script>
+    const GUI_TOKEN = "__GUI_TOKEN__";
+    const apiHeaders = {
+      "Content-Type": "application/json",
+      "X-Gui-Token": GUI_TOKEN,
+    };
+
+    let currentSettings = {};
+    let ws = null;
+    let term = null;
+    let fitAddon = null;
+    let resizeTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg, ms = 2600) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), ms);
+    }
+
+    async function apiGet(path) {
+      const res = await fetch(path, { headers: { "X-Gui-Token": GUI_TOKEN } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function apiPost(path, body = {}) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: apiHeaders,
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    function applySettingsToUI(s) {
+      currentSettings = s;
+      $("pinBtn").classList.toggle("active", !!s.always_on_top);
+      $("pinBtn").textContent = s.always_on_top ? "📌 已置顶" : "📌 置顶";
+
+      const pct = Math.round((s.opacity || 0.96) * 100);
+      $("opacitySlider").value = pct;
+      $("opacityVal").textContent = `${pct}%`;
+
+      $("sidebar").classList.toggle("collapsed", !!s.sidebar_collapsed);
+      $("toggleSidebarBtn").classList.toggle("active", !s.sidebar_collapsed);
+
+      $("readOnlyChk").checked = !!s.read_only;
+      $("modeBadge").textContent = s.read_only ? "只读顾问" : "完整控制";
+      $("modeBadge").className = s.read_only ? "badge badge-ro" : "badge badge-full";
+
+      $("logScopeSel").value = s.log_scope || "fair";
+      $("localPlayerInput").value = s.local_player || "";
+      $("effortSel").value = s.agy_effort || "";
+      $("autoLaunchChk").checked = !!s.auto_launch_agy;
+
+      const fs = s.font_size || 13;
+      $("fontSizeSlider").value = fs;
+      $("fontSizeVal").textContent = fs;
+      if (term && term.options.fontSize !== fs) {
+        term.options.fontSize = fs;
+        scheduleFit();
+      }
+      if ($("modelSel").querySelector(`option[value="${CSS.escape(s.agy_model || "")}"]`)) {
+        $("modelSel").value = s.agy_model || "";
+      }
+    }
+
+    async function savePartial(patch, syncMcp = false) {
+      const data = await apiPost("/api/config", { ...patch, sync_mcp: syncMcp });
+      applySettingsToUI(data.settings);
+      if (syncMcp && data.sync_message) {
+        showToast(data.sync_message, 3400);
+      }
+      return data;
+    }
+
+    function initTerminal() {
+      term = new window.Terminal({
+        cursorBlink: true,
+        fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei Mono", monospace',
+        fontSize: currentSettings.font_size || 13,
+        lineHeight: 1.18,
+        scrollback: 5000,
+        allowProposedApi: true,
+        theme: {
+          background: "#0b0f16",
+          foreground: "#e4ecf5",
+          cursor: "#d8b262",
+          selectionBackground: "rgba(216, 178, 98, 0.30)",
+          black: "#151c27",
+          red: "#e06c75",
+          green: "#52d18c",
+          yellow: "#e5c07b",
+          blue: "#61afef",
+          magenta: "#c678dd",
+          cyan: "#56b6c2",
+          white: "#d5dde8",
+        },
+      });
+      fitAddon = new window.FitAddon.FitAddon();
+      term.loadAddon(fitAddon);
+      term.open($("terminal"));
+
+      // Ergonomic copy/paste: Ctrl+C copies when text selected, else sends ^C; Ctrl+Shift+V pastes
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type !== "keydown") return true;
+        if (ev.ctrlKey && ev.code === "KeyC" && term.hasSelection()) {
+          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          term.clearSelection();
+          return false;
+        }
+        if (ev.ctrlKey && ev.shiftKey && ev.code === "KeyV") {
+          navigator.clipboard?.readText().then((t) => sendTerminalInput(t)).catch(() => {});
+          return false;
+        }
+        return true;
+      });
+
+      $("terminal").addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        if (term.hasSelection()) {
+          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          term.clearSelection();
+          showToast("已复制选中内容", 1200);
+        } else {
+          navigator.clipboard?.readText().then((t) => sendTerminalInput(t)).catch(() => {});
+        }
+      });
+
+      term.onData((data) => sendTerminalInput(data));
+      fitAddon.fit();
+
+      const ro = new ResizeObserver(() => scheduleFit());
+      ro.observe($("terminal"));
+      window.addEventListener("resize", () => scheduleFit());
+    }
+
+    function scheduleFit() {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (!fitAddon || !term) return;
+        try {
+          fitAddon.fit();
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+          }
+        } catch (_) {}
+      }, 65);
+    }
+
+    function sendTerminalInput(text) {
+      if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: "input", data: text }));
+    }
+
+    function connectTerminal(launchAgy) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        term.clear();
+        ws.send(JSON.stringify({
+          type: "restart",
+          cols: term.cols || 100,
+          rows: term.rows || 30,
+          launch_agy: !!launchAgy,
+        }));
+        term.focus();
+        return;
+      }
+
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const cols = term?.cols || 100;
+      const rows = term?.rows || 30;
+      const url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}`;
+      ws = new WebSocket(url);
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "output" && msg.data) {
+            term.write(msg.data);
+          } else if (msg.type === "exit" && msg.message) {
+            term.write(msg.message);
+          }
+        } catch (_) {}
+      };
+      ws.onopen = () => {
+        scheduleFit();
+        term.focus();
+      };
+      ws.onclose = () => {
+        ws = null;
+      };
+    }
+
+    async function loadModels(refresh = false) {
+      try {
+        const data = await apiGet(`/api/models?refresh=${refresh ? "true" : "false"}`);
+        const sel = $("modelSel");
+        const desired = currentSettings.agy_model || "";
+        sel.innerHTML = '<option value="">跟随 agy 默认模型</option>';
+        for (const m of data.models || []) {
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          opt.textContent = m.label || m.id;
+          sel.appendChild(opt);
+        }
+        sel.value = desired;
+      } catch (_) {}
+    }
+
+    async function loadStatus() {
+      try {
+        const data = await apiGet("/api/status");
+        const s = data.sources || {};
+        const items = [
+          { name: "原生日志", st: s.logs },
+          { name: "实时截屏", st: s.screen },
+          { name: "存档头信息", st: s.saves },
+          { name: "UI 观测 Mod", st: s.observer },
+          { name: "FireTuner", st: s.tuner },
+        ];
+        $("sourcesList").innerHTML = items.map(({ name, st }) => {
+          const cls = st?.online ? "on" : (st?.partial || st?.installed ? "warn" : "");
+          return `<div class="src-item"><span class="dot ${cls}"></span><div><span class="src-name">${name}</span>：<span class="src-detail">${st?.detail || "未知"}</span></div></div>`;
+        }).join("");
+
+        if (s.logs?.online && s.logs?.turn != null) {
+          const modeTxt = s.logs.lobby_mode ? ` · ${s.logs.lobby_mode}` : "";
+          $("turnBadge").textContent = `T${s.logs.turn}${modeTxt}`;
+        }
+
+        // Human player quick chips
+        const chips = $("humanChips");
+        chips.innerHTML = "";
+        for (const h of data.humans || []) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip";
+          b.textContent = h.label;
+          b.title = "点击填入并锁定此玩家视角";
+          b.onclick = () => {
+            $("localPlayerInput").value = h.hint;
+            showToast(`已填入视角：${h.hint}（点击“保存并同步”生效）`, 2200);
+          };
+          chips.appendChild(b);
+        }
+
+        // agy account & quota
+        const agy = data.agy || {};
+        const usageHtml = (agy.usage || []).slice(0, 4).map((u) => `<div>• ${u}</div>`).join("");
+        $("agyAccountBox").innerHTML = `<div style="color:var(--text);font-weight:600;margin-bottom:2px;">agy: ${agy.account || "未知"}</div>${usageHtml}`;
+      } catch (err) {
+        $("sourcesList").innerHTML = `<div class="src-detail">状态刷新失败: ${err.message}</div>`;
+      }
+    }
+
+    function wireEvents() {
+      $("pinBtn").onclick = async () => {
+        const next = !currentSettings.always_on_top;
+        await savePartial({ always_on_top: next });
+        showToast(next ? "窗口已始终置顶" : "已取消窗口置顶", 1500);
+      };
+
+      let opTimer = null;
+      $("opacitySlider").oninput = () => {
+        const pct = Number($("opacitySlider").value);
+        $("opacityVal").textContent = `${pct}%`;
+        clearTimeout(opTimer);
+        opTimer = setTimeout(() => {
+          savePartial({ opacity: pct / 100.0 });
+        }, 50);
+      };
+
+      $("toggleSidebarBtn").onclick = async () => {
+        const next = !currentSettings.sidebar_collapsed;
+        await savePartial({ sidebar_collapsed: next });
+        setTimeout(() => scheduleFit(), 180);
+      };
+
+      $("launchAgyBtn").onclick = async () => {
+        await savePartial({
+          agy_model: $("modelSel").value,
+          agy_effort: $("effortSel").value,
+        });
+        connectTerminal(true);
+        showToast("正在终端内启动 agy...", 1600);
+      };
+
+      $("shellBtn").onclick = () => {
+        connectTerminal(false);
+        showToast("已重启为 PowerShell 命令行", 1600);
+      };
+
+      $("saveSyncBtn").onclick = async () => {
+        $("saveSyncBtn").disabled = true;
+        try {
+          await savePartial(
+            {
+              read_only: $("readOnlyChk").checked,
+              log_scope: $("logScopeSel").value,
+              local_player: $("localPlayerInput").value.trim(),
+              agy_model: $("modelSel").value,
+              agy_effort: $("effortSel").value,
+              auto_launch_agy: $("autoLaunchChk").checked,
+            },
+            true
+          );
+          await loadStatus();
+        } finally {
+          $("saveSyncBtn").disabled = false;
+        }
+      };
+
+      $("fontSizeSlider").oninput = () => {
+        const fs = Number($("fontSizeSlider").value);
+        $("fontSizeVal").textContent = fs;
+        if (term) {
+          term.options.fontSize = fs;
+          scheduleFit();
+        }
+      };
+      $("fontSizeSlider").onchange = () => {
+        savePartial({ font_size: Number($("fontSizeSlider").value) });
+      };
+
+      $("autoLaunchChk").onchange = () => {
+        savePartial({ auto_launch_agy: $("autoLaunchChk").checked });
+      };
+
+      $("refreshModelsBtn").onclick = async () => {
+        showToast("正在刷新 agy 模型列表...", 1500);
+        await loadModels(true);
+      };
+
+      $("refreshStatusBtn").onclick = async () => {
+        await loadStatus();
+        showToast("数据源状态已刷新", 1400);
+      };
+
+      $("installModBtn").onclick = async () => {
+        const res = await apiPost("/api/install-mod");
+        showToast(res.message, 3800);
+        await loadStatus();
+      };
+
+      document.querySelectorAll(".quick-btn").forEach((btn) => {
+        btn.onclick = () => {
+          const prompt = btn.getAttribute("data-prompt") || "";
+          if (!prompt) return;
+          sendTerminalInput(prompt + "\r");
+          term?.focus();
+        };
+      });
+    }
+
+    async function boot() {
+      const cfg = await apiGet("/api/config");
+      applySettingsToUI(cfg.settings);
+      initTerminal();
+      wireEvents();
+      connectTerminal(!!cfg.settings.auto_launch_agy);
+      loadModels(false);
+      loadStatus();
+    }
+
+    boot().catch((e) => {
+      document.body.innerHTML = `<div style="padding:20px;color:#e06c75;">GUI 初始化失败: ${e.message}</div>`;
+    });
+  </script>
+</body>
+</html>
