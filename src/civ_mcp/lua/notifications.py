@@ -2,8 +2,85 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from civ_mcp.lua._helpers import SENTINEL
 from civ_mcp.lua.models import GameNotification
+
+
+@dataclass(frozen=True)
+class MpTurnState:
+    """Live multiplayer/singleplayer turn readiness from GameCore."""
+
+    is_multiplayer: bool
+    is_host: bool
+    turn: int
+    local_player_id: int
+    is_local_turn_active: bool
+    waiting_humans: tuple[str, ...] = ()
+
+
+def build_mp_turn_state_query() -> str:
+    """Query MP mode, local turn activity, and pending human players (GameCore context)."""
+    return """
+local me = Game.GetLocalPlayer()
+local turn = Game.GetCurrentGameTurn()
+local isMP = false
+local isHost = false
+local myActive = true
+local pending = {}
+pcall(function() isMP = GameConfiguration.IsAnyMultiplayer() end)
+pcall(function() isHost = Network.IsHost() end)
+pcall(function()
+    local p = Players[me]
+    if p and p.IsTurnActive then myActive = p:IsTurnActive() end
+end)
+if isMP then
+    pcall(function()
+        for _, pid in ipairs(PlayerManager.GetAliveMajorIDs()) do
+            if pid ~= me then
+                local pc = PlayerConfigurations[pid]
+                local p = Players[pid]
+                if pc and pc:IsHuman() and p and p.IsTurnActive and p:IsTurnActive() then
+                    local nm = pc:GetNickName()
+                    if not nm or nm == "" then
+                        nm = pc:GetCivilizationTypeName() or ("P" .. tostring(pid))
+                    end
+                    nm = tostring(nm):gsub("|", "/"):gsub(",", " ")
+                    pending[#pending + 1] = nm .. "(P" .. tostring(pid) .. ")"
+                end
+            end
+        end
+    end)
+end
+print("MP_TURN|" .. tostring(isMP) .. "|" .. tostring(isHost) .. "|" .. tostring(turn) .. "|" .. tostring(me) .. "|" .. tostring(myActive) .. "|" .. table.concat(pending, ","))
+print("{SENTINEL}")
+""".replace("{SENTINEL}", SENTINEL)
+
+
+def parse_mp_turn_state(lines: list[str]) -> MpTurnState | None:
+    """Parse ``MP_TURN|...`` line returned by ``build_mp_turn_state_query``."""
+    for line in lines:
+        if not line.startswith("MP_TURN|"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 7:
+            continue
+        try:
+            turn = int(parts[3])
+            pid = int(parts[4])
+        except ValueError:
+            continue
+        waiting = tuple(w.strip() for w in parts[6].split(",") if w.strip())
+        return MpTurnState(
+            is_multiplayer=parts[1].strip().lower() == "true",
+            is_host=parts[2].strip().lower() == "true",
+            turn=turn,
+            local_player_id=pid,
+            is_local_turn_active=parts[5].strip().lower() == "true",
+            waiting_humans=waiting,
+        )
+    return None
 
 
 def build_end_turn_blocking_query() -> str:

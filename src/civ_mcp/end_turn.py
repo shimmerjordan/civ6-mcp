@@ -489,6 +489,35 @@ def _check_save_scumming(gs: GameState) -> tuple[list[lq.TurnEvent], bool]:
     return events, False
 
 
+async def _get_mp_turn_state(gs: GameState) -> lq.MpTurnState | None:
+    """Query live MP mode & turn activity from GameCore (safe during turn processing)."""
+    try:
+        lines = await gs.conn.execute_read(lq.build_mp_turn_state_query(), timeout=3.0)
+        state = lq.parse_mp_turn_state(lines)
+        if state is not None:
+            gs._is_multiplayer = state.is_multiplayer
+            if state.local_player_id >= 0:
+                gs._local_player_id = state.local_player_id
+        return state
+    except Exception:
+        log.debug("MP turn-state probe skipped/failed", exc_info=True)
+        return None
+
+
+def _format_mp_waiting(turn: int, waiting_humans: tuple[str, ...], *, already_ended: bool = True) -> str:
+    """Format a non-error multiplayer turn-waiting message (never triggers HANG recovery)."""
+    who = ", ".join(waiting_humans) if waiting_humans else "other players / host"
+    if already_ended:
+        return (
+            f"MP_WAITING: Turn {turn} ended on your side — waiting for other human player(s) "
+            f"({who}) to finish their turn. Call end_turn() again once Turn {turn + 1} begins."
+        )
+    return (
+        f"MP_WAITING: Turn {turn} — it is not currently your turn (sequential turn order or "
+        f"already submitted). Waiting on: {who}. Call end_turn() again when your turn becomes active."
+    )
+
+
 async def execute_end_turn(gs: GameState) -> str:
     """End the turn with snapshot-diff event detection."""
     # 0a. Run aborted due to save scumming — refuse to advance
@@ -517,6 +546,19 @@ async def execute_end_turn(gs: GameState) -> str:
             return (
                 f"GAME OVER — VICTORY! You won a {vtype} victory! The game has ended."
             )
+
+    # 0b. Multiplayer turn-readiness check (GameCore-only).
+    # Prevents sending ACTION_ENDTURN when waiting on other human players or
+    # when sequential turn order has not reached the local player yet.
+    mp_state = await _get_mp_turn_state(gs)
+    is_mp = bool(mp_state and mp_state.is_multiplayer)
+    if is_mp and mp_state is not None and not mp_state.is_local_turn_active:
+        gs._end_turn_blocked = True
+        return _format_mp_waiting(
+            mp_state.turn,
+            mp_state.waiting_humans,
+            already_ended=bool(gs._pending_end_turn),
+        )
 
     # Record turn number at entry so we can detect external advancement
     # (e.g. game auto-ends turn when skip_remaining_units finishes all moves)
@@ -1163,60 +1205,48 @@ async def execute_end_turn(gs: GameState) -> str:
     turn_after = None
     advanced = False
 
-    # Phase 1: Quick check (4s) — turn sometimes advances within 1-2s
-    for _ in range(8):
-        await asyncio.sleep(0.5)
-        turn_after = await _get_turn_number(gs)
-        if (
-            turn_after is not None
-            and turn_before is not None
-            and turn_after > turn_before
-        ):
-            advanced = True
-            break
-
-    # Phase 2: Slow polling (5 min) — AI can take 1-5 min on large maps,
-    # especially during wars with many units. GameCore-only queries.
-    if not advanced:
-        # 10 min total: AI can take several minutes on large maps with wars.
-        # Quick polls early (catch fast turns), then escalate to 30s intervals.
-        diplomacy_probed = False
-        cumulative_wait = 4.0  # Phase 1 already waited ~4s
-        for delay in [
-            2.0,
-            2.0,
-            3.0,
-            3.0,
-            5.0,
-            5.0,  # 20s: catch fast turns
-            10.0,
-            10.0,
-            10.0,
-            10.0,
-            10.0,
-            10.0,  # 80s: mid wait
-            15.0,
-            15.0,
-            15.0,
-            15.0,  # 140s
-            20.0,
-            20.0,
-            20.0,
-            20.0,  # 220s
-            30.0,
-            30.0,
-            30.0,
-            30.0,
-            30.0,
-            30.0,
-            30.0,  # 430s
-            30.0,
-            30.0,
-            30.0,
-            30.0,  # 550s (~9 min)
-        ]:
+    if is_mp:
+        # Multiplayer polling: short, responsive GameCore checks.
+        # Human teammates/opponents often take 1-3+ minutes — never hang 9 minutes
+        # or misclassify waiting on human players as an AI HANG!
+        for delay in (0.5, 0.5, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0):
             await asyncio.sleep(delay)
-            cumulative_wait += delay
+            poll_mp = await _get_mp_turn_state(gs)
+            if poll_mp is None:
+                continue
+            turn_after = poll_mp.turn
+            if (
+                turn_before is not None
+                and poll_mp.turn > turn_before
+                and poll_mp.is_local_turn_active
+            ):
+                advanced = True
+                break
+            if not poll_mp.is_local_turn_active and (
+                poll_mp.waiting_humans or delay >= 2.0
+            ):
+                # Our turn submission succeeded; other human players are still acting.
+                # Keep _pending_end_turn=True so a follow-up end_turn() polls without
+                # sending a duplicate ACTION_ENDTURN.
+                gs._end_turn_blocked = True
+                return _format_mp_waiting(
+                    poll_mp.turn,
+                    poll_mp.waiting_humans,
+                    already_ended=True,
+                )
+        if not advanced:
+            final_mp = await _get_mp_turn_state(gs)
+            if final_mp is not None and not final_mp.is_local_turn_active:
+                gs._end_turn_blocked = True
+                return _format_mp_waiting(
+                    final_mp.turn,
+                    final_mp.waiting_humans,
+                    already_ended=True,
+                )
+    else:
+        # Phase 1: Quick check (4s) — turn sometimes advances within 1-2s
+        for _ in range(8):
+            await asyncio.sleep(0.5)
             turn_after = await _get_turn_number(gs)
             if (
                 turn_after is not None
@@ -1225,46 +1255,97 @@ async def execute_end_turn(gs: GameState) -> str:
             ):
                 advanced = True
                 break
-            # Check for game-over during longer polling intervals.
-            # An opponent victory (Science, Culture, etc.) fires during
-            # their turn — without this we'd wait the full 9-min timeout.
-            if delay >= 10.0:
-                gameover = await gs.check_game_over()
-                if gameover is not None:
-                    gs._pending_end_turn = False
-                    gs._pending_end_turn_from = None
-                    gs._last_game_over = gameover
-                    vtype = (
-                        gameover.victory_type.replace("VICTORY_", "")
-                        .replace("_", " ")
-                        .title()
-                    )
-                    if gameover.is_defeat:
-                        return (
-                            f"GAME OVER — DEFEAT. {gameover.winner_leader} "
-                            f"of {gameover.winner_name} won a {vtype} victory. "
-                            f"The game has ended. No further actions are possible."
-                        )
-                    else:
-                        return (
-                            f"GAME OVER — VICTORY! You won a {vtype} victory! "
-                            f"The game has ended."
-                        )
-            # Early diplomacy probe — ONE InGame query after ~45s of silence.
-            # The CRITICAL constraint (Games 1-5) was about REPEATED InGame
-            # queries in a tight loop. A single probe after 45s is safe: if
-            # the AI paused for a trade deal, the game is idle. If the AI is
-            # still processing, the query may be slow/fail (caught below).
-            if not diplomacy_probed and cumulative_wait >= 45:
-                diplomacy_probed = True
-                diplo_msg, diplo_advanced = await _check_mid_turn_diplomacy(
-                    gs, lua, turn_before
-                )
-                if diplo_msg is not None:
-                    return diplo_msg
-                if diplo_advanced:
+
+        # Phase 2: Slow polling (5 min) — AI can take 1-5 min on large maps,
+        # especially during wars with many units. GameCore-only queries.
+        if not advanced:
+            # 10 min total: AI can take several minutes on large maps with wars.
+            # Quick polls early (catch fast turns), then escalate to 30s intervals.
+            diplomacy_probed = False
+            cumulative_wait = 4.0  # Phase 1 already waited ~4s
+            for delay in [
+                2.0,
+                2.0,
+                3.0,
+                3.0,
+                5.0,
+                5.0,  # 20s: catch fast turns
+                10.0,
+                10.0,
+                10.0,
+                10.0,
+                10.0,
+                10.0,  # 80s: mid wait
+                15.0,
+                15.0,
+                15.0,
+                15.0,  # 140s
+                20.0,
+                20.0,
+                20.0,
+                20.0,  # 220s
+                30.0,
+                30.0,
+                30.0,
+                30.0,
+                30.0,
+                30.0,
+                30.0,  # 430s
+                30.0,
+                30.0,
+                30.0,
+                30.0,  # 550s (~9 min)
+            ]:
+                await asyncio.sleep(delay)
+                cumulative_wait += delay
+                turn_after = await _get_turn_number(gs)
+                if (
+                    turn_after is not None
+                    and turn_before is not None
+                    and turn_after > turn_before
+                ):
                     advanced = True
                     break
+                # Check for game-over during longer polling intervals.
+                # An opponent victory (Science, Culture, etc.) fires during
+                # their turn — without this we'd wait the full 9-min timeout.
+                if delay >= 10.0:
+                    gameover = await gs.check_game_over()
+                    if gameover is not None:
+                        gs._pending_end_turn = False
+                        gs._pending_end_turn_from = None
+                        gs._last_game_over = gameover
+                        vtype = (
+                            gameover.victory_type.replace("VICTORY_", "")
+                            .replace("_", " ")
+                            .title()
+                        )
+                        if gameover.is_defeat:
+                            return (
+                                f"GAME OVER — DEFEAT. {gameover.winner_leader} "
+                                f"of {gameover.winner_name} won a {vtype} victory. "
+                                f"The game has ended. No further actions are possible."
+                            )
+                        else:
+                            return (
+                                f"GAME OVER — VICTORY! You won a {vtype} victory! "
+                                f"The game has ended."
+                            )
+                # Early diplomacy probe — ONE InGame query after ~45s of silence.
+                # The CRITICAL constraint (Games 1-5) was about REPEATED InGame
+                # queries in a tight loop. A single probe after 45s is safe: if
+                # the AI paused for a trade deal, the game is idle. If the AI is
+                # still processing, the query may be slow/fail (caught below).
+                if not diplomacy_probed and cumulative_wait >= 45:
+                    diplomacy_probed = True
+                    diplo_msg, diplo_advanced = await _check_mid_turn_diplomacy(
+                        gs, lua, turn_before
+                    )
+                    if diplo_msg is not None:
+                        return diplo_msg
+                    if diplo_advanced:
+                        advanced = True
+                        break
 
     # Phase 3: After ~5 min, now safe to check InGame state.
     # AI processing either completed (blocker is on our side) or is
@@ -1388,9 +1469,15 @@ async def execute_end_turn(gs: GameState) -> str:
                 else:
                     return f"GAME OVER — VICTORY! You won a {vtype} victory! The game has ended."
             return f"End turn blocked (turn {turn_after or turn_before}): {'; '.join(details)}"
-        # No blockers, no diplomacy, no game over — true AI turn hang.
-        # Return structured HANG: prefix so server.py can auto-recover.
+        # No blockers, no diplomacy, no game over — true AI turn hang (single-player only).
+        # In multiplayer, never emit HANG: (which could trigger auto-recovery kill/relaunch).
         turn_num = turn_after or turn_before
+        if is_mp:
+            return (
+                f"MP_WAITING: Turn {turn_num} has not advanced yet (no local blockers found). "
+                "The lobby may be waiting on another human player or host sync. "
+                "Do NOT restart or load saves; check in-game status or call end_turn() again later."
+            )
         if turn_num is not None:
             from .autosave import get_autosave_for_turn
 
@@ -1460,11 +1547,11 @@ async def execute_end_turn(gs: GameState) -> str:
         log.warning("Post-turn snapshot failed — events will be limited", exc_info=True)
 
     # MCP per-turn autosave — fire-and-forget after successful turn advance.
-    # On Linux (Aspyr port), Network.SaveGame silently fails for custom names.
-    # We rely on the game's own AutoSave_NNNN instead.
+    # Skipped in multiplayer (the lobby owns Saves/Multi/auto; clients should
+    # never write single-player 0_MCP_* saves) and on Linux where Network.SaveGame fails.
     from .autosave import saves_work_on_this_platform
 
-    if turn_after is not None and saves_work_on_this_platform():
+    if turn_after is not None and saves_work_on_this_platform() and not is_mp:
         try:
             await save_game(gs.conn, f"0_MCP_{turn_after:04d}")
             cleanup_old_autosaves(keep=8)

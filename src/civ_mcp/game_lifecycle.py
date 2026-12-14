@@ -311,10 +311,16 @@ async def save_game(conn: GameConnection, name: str) -> str:
         f"gf.Type = SaveTypes.SINGLE_PLAYER; "
         f"gf.IsAutosave = false; "
         f"gf.IsQuicksave = false; "
-        f"Network.SaveGame(gf); "
-        f"print({lq.lua_str('OK|' + name)}); "
+        f"if not (GameConfiguration and GameConfiguration.IsAnyMultiplayer and GameConfiguration.IsAnyMultiplayer()) then "
+        f"  Network.SaveGame(gf); "
+        f"  print({lq.lua_str('OK|' + name)}); "
+        f"else "
+        f'  print("SKIPPED|MULTIPLAYER"); '
+        f"end; "
         f'print("{lq.SENTINEL}")'
     )
+    if any("SKIPPED|MULTIPLAYER" in l for l in lines):
+        return "Skipped: single-player MCP save disabled in multiplayer."
     if any("OK|" in l for l in lines):
         return f"Saved: {name}"
     return f"Save may have failed: {' '.join(lines)}"
@@ -476,6 +482,9 @@ async def load_save(conn: GameConnection, save_index: int) -> str:
     all Lua state is wiped. Wait a few seconds after calling this.
     """
     lines = await conn.execute_write(
+        f"if GameConfiguration and GameConfiguration.IsAnyMultiplayer and GameConfiguration.IsAnyMultiplayer() then "
+        f'  print("ERR:MULTIPLAYER_BLOCKED"); print("{lq.SENTINEL}"); return '
+        f"end; "
         f"if not ExposedMembers or not ExposedMembers.MCPSaveList then "
         f'  print("ERR:NO_SAVE_LIST"); print("{lq.SENTINEL}"); return '
         f"end; "
@@ -491,6 +500,11 @@ async def load_save(conn: GameConnection, save_index: int) -> str:
         f"Network.LoadGame(save, ServerType.SERVER_TYPE_NONE)"
     )
     for line in lines:
+        if line.startswith("ERR:MULTIPLAYER_BLOCKED"):
+            return (
+                "Error: load_save is disabled during multiplayer sessions to prevent "
+                "disconnecting you from the lobby (Network.LeaveGame)."
+            )
         if line.startswith("ERR:NO_SAVE_LIST"):
             return "Error: No save list cached. Call list_saves() first."
         if line.startswith("ERR:INDEX_OUT_OF_RANGE"):
@@ -571,7 +585,10 @@ async def _request_lua_load(conn: GameConnection, name: str) -> str | None:
     bare = lq.lua_str(name)
     with_ext = lq.lua_str(name + SAVE_EXT)
     try:
-        await conn.execute_write(
+        init_lines = await conn.execute_write(
+            f"if GameConfiguration and GameConfiguration.IsAnyMultiplayer and GameConfiguration.IsAnyMultiplayer() then "
+            f'  print("ERR:MULTIPLAYER_BLOCKED"); print("{lq.SENTINEL}"); return '
+            f"end; "
             f"if not ExposedMembers then ExposedMembers = {{}} end; "
             f"ExposedMembers.MCPLoadResult = nil; "
             f"ExposedMembers.MCPLoadDone = false; "
@@ -597,6 +614,8 @@ async def _request_lua_load(conn: GameConnection, name: str) -> str | None:
             f'print("QUERY_SENT"); '
             f'print("{lq.SENTINEL}")'
         )
+        if any(line.startswith("ERR:MULTIPLAYER_BLOCKED") for line in init_lines):
+            return "MULTIPLAYER_BLOCKED"
 
         for _ in range(20):
             await asyncio.sleep(0.25)
@@ -649,6 +668,11 @@ async def load_game_save(conn: GameConnection, save_name: str) -> str:
     if lua_load_enabled():
         # Tier 1: Lua query-match-load
         status = await _request_lua_load(conn, save_name)
+        if status == "MULTIPLAYER_BLOCKED":
+            return (
+                "Error: load_game_save is disabled during multiplayer sessions to "
+                "prevent disconnecting you from the lobby (Network.LeaveGame)."
+            )
         if status == "FOUND" and not on_linux:
             return (
                 f"Loading save: {save_name}. Game will reload — "

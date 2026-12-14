@@ -45,3 +45,47 @@ def prune_old_saves_enabled(environ: Mapping[str, str] | None = None) -> bool:
     auto-boot deletes them all before loading its scenario.
     """
     return env_flag(PRUNE_OLD_SAVES_ENV, environ)
+
+
+READ_ONLY_ENV = "CIV_MCP_READ_ONLY"
+ADVISOR_MODE_ENV = "CIV_MCP_ADVISOR_MODE"
+LOG_SCOPE_ENV = "CIV_MCP_LOG_SCOPE"
+LOCAL_PLAYER_ENV = "CIV_MCP_LOCAL_PLAYER"
+LOGS_DIR_ENV = "CIV_MCP_LOGS_DIR"
+SAVES_DIR_ENV = "CIV_MCP_SAVES_DIR"
+CAPTURES_DIR_ENV = "CIV_MCP_CAPTURES_DIR"
+
+VALID_LOG_SCOPES = frozenset({"fair", "self", "all"})
+
+
+def read_only_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether the server runs in strict read-only / advisor mode.
+
+    Enabled when either ``CIV_MCP_READ_ONLY`` or ``CIV_MCP_ADVISOR_MODE`` is
+    set. In this mode, all mutating and destructive tools (unit/city actions,
+    end_turn, save/load, kill/launch, run_lua) are removed from the MCP tool
+    registry so the agent can only inspect game state and give strategic advice.
+    """
+    return env_flag(READ_ONLY_ENV, environ) or env_flag(ADVISOR_MODE_ENV, environ)
+
+
+def default_log_scope(environ: Mapping[str, str] | None = None) -> str:
+    """Default fog-of-war scope for native Civ 6 log readers.
+
+    - ``fair`` (default): local player details + HUD-equivalent public stats
+      for met civilizations + global public events (Great People, World
+      Congress). Masks unmet civs and other players' private build queues.
+    - ``self``: strictly local player + global public events.
+    - ``all``: unfiltered logs (for post-game replay / analysis).
+    """
+    env = os.environ if environ is None else environ
+    raw = env.get(LOG_SCOPE_ENV, "fair").strip().lower()
+    return raw if raw in VALID_LOG_SCOPES else "fair"
+
+
+def local_player_hint(environ: Mapping[str, str] | None = None) -> str | None:
+    """Optional hint (player ID, nickname, or civ name) identifying the local
+    player in log-based multiplayer advisor mode."""
+    env = os.environ if environ is None else environ
+    val = env.get(LOCAL_PLAYER_ENV, "").strip()
+    return val or None

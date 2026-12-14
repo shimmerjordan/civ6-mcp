@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from civ_mcp import game_launcher, heartbeat
 from civ_mcp.game_over_watchdog import GameOverWatchdog
@@ -44,7 +45,21 @@ from civ_mcp.telemetry import (
     LocalSink,
     TelemetryEmitter,
 )
-from civ_mcp.settings import AUTO_RECOVER_ENV, auto_recover_enabled, env_flag
+from civ_mcp.settings import (
+    AUTO_RECOVER_ENV,
+    auto_recover_enabled,
+    env_flag,
+    read_only_enabled,
+)
+from civ_mcp.sources import (
+    build_advisor_briefing,
+    capture_game_screen_sync,
+    format_log_telemetry,
+    format_observer_snapshot,
+    format_save_timeline,
+    format_sources_status,
+    probe_all_sources,
+)
 from civ_mcp.web_api import (
     DISABLE_WEB_ENV,
     ENABLE_WEB_ENV,
@@ -397,18 +412,23 @@ async def lifespan(server: MCPServer) -> AsyncIterator[AppContext]:
     gs = GameState(conn)
     log.info("Game logger session: %s", logger.session_id)
 
-    # Auto-boot: launch game + load save when running as eval
+    # Auto-boot & spectator background services are disabled in read-only / advisor
+    # mode so the server never manipulates popups, camera, or saves in multiplayer.
     save_file = os.environ.get("CIV_MCP_SAVE_FILE")
-    if save_file:
-        await _auto_boot(conn, save_file)
-
-    # Spectator-mode background services (camera tracking + popup auto-dismiss)
     camera = CameraController(conn)
     popup_watcher = PopupWatcher(conn)
     watchdog = GameOverWatchdog(gs, logger)
-    camera.start()
-    popup_watcher.start()
-    watchdog.start()
+    if not read_only_enabled():
+        if save_file:
+            await _auto_boot(conn, save_file)
+        camera.start()
+        popup_watcher.start()
+        watchdog.start()
+    else:
+        log.info(
+            "Read-only / Advisor mode active — background camera, popup watcher, "
+            "watchdog, and auto-boot are disabled."
+        )
 
     # Start the web dashboard API as a background task, only when
     # CIV_MCP_ENABLE_WEB is set (loopback:8000 unless overridden)
@@ -560,6 +580,34 @@ def _hang_save_exists(save: str) -> bool:
     )
 
 
+async def _is_live_multiplayer(gs: GameState) -> bool:
+    """Return True if the active game session is confirmed multiplayer.
+
+    Uses strict ``is True`` checks on cached state so unit-test MagicMocks
+    remain single-player by default.
+    """
+    if getattr(gs, "_is_multiplayer", False) is True:
+        return True
+    conn = getattr(gs, "conn", None)
+    if conn is None or getattr(conn, "gamecore_index", None) is None:
+        return False
+    exec_read = getattr(conn, "execute_read", None)
+    if exec_read is None or not callable(exec_read):
+        return False
+    try:
+        from civ_mcp import lua as lq
+
+        lines = await exec_read(lq.build_mp_turn_state_query(), timeout=2.0)
+        if isinstance(lines, list):
+            st = lq.parse_mp_turn_state(lines)
+            if st is not None:
+                gs._is_multiplayer = st.is_multiplayer
+                return st.is_multiplayer
+    except Exception:
+        pass
+    return False
+
+
 async def _logged(
     ctx: Context,
     tool_name: str,
@@ -606,7 +654,7 @@ async def _logged(
         # leave the game process alone.
         _logged._conn_errors = getattr(_logged, "_conn_errors", 0) + 1
         if _logged._conn_errors >= _CONN_ERROR_THRESHOLD:
-            if not auto_recover_enabled():
+            if not auto_recover_enabled() or getattr(_get_game(ctx), "_is_multiplayer", False) is True:
                 return _connection_lost_help(result, _logged._conn_errors, logger._turn)
             log.error(
                 "CONNECTION RECOVERY: %d consecutive connection failures "
@@ -2109,7 +2157,11 @@ async def end_turn(
     _HANG_EXTRA_WAIT = [0, 15, 30]  # extra seconds before retry per attempt
 
     hang_advice: str | None = None
-    if result.startswith("HANG:") and not auto_recover_enabled():
+    if result.startswith("MP_WAITING:"):
+        gs._end_turn_blocked = True
+    elif result.startswith("HANG:") and (
+        not auto_recover_enabled() or getattr(gs, "_is_multiplayer", False) is True
+    ):
         hang_advice = _hang_help(
             result, _hang_save_exists(result.split("|", 1)[0].split(":")[2])
         )
@@ -2265,7 +2317,10 @@ async def end_turn(
 
     # Clear stale camera events on successful turn advance
     turn_advanced = (
-        "->" in result and "Cannot end turn" not in result and "Error" not in result
+        "->" in result
+        and "Cannot end turn" not in result
+        and "Error" not in result
+        and not result.startswith("MP_WAITING:")
     )
     if turn_advanced:
         _get_camera(ctx).clear()
@@ -2958,6 +3013,11 @@ async def kill_game(ctx: Context) -> str:
     Only kills Civ 6 processes. Waits ~10 seconds for Steam to deregister
     so the game can be relaunched cleanly.
     """
+    if await _is_live_multiplayer(_get_game(ctx)):
+        return (
+            "Error: kill_game is blocked during an active multiplayer session "
+            "to prevent disconnecting you from the lobby."
+        )
     return await game_launcher.kill_game()
 
 
@@ -2990,6 +3050,11 @@ async def load_save_from_menu(ctx: Context, save_name: str | None = None) -> str
 
     Requires pyobjc: uv pip install 'civ6-mcp[launcher]'
     """
+    if await _is_live_multiplayer(_get_game(ctx)):
+        return (
+            "Error: load_save_from_menu is blocked during an active multiplayer "
+            "session to prevent leaving the lobby."
+        )
     return await game_launcher.load_save_from_menu(save_name)
 
 
@@ -3011,6 +3076,11 @@ async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
     After completion, wait ~10 seconds then call get_game_overview to verify.
     """
     gs = _get_game(ctx)
+    if await _is_live_multiplayer(gs):
+        return (
+            "Error: restart_and_load is blocked during an active multiplayer "
+            "session to prevent disconnecting you from the lobby."
+        )
     identity_before = gs._game_identity
 
     result = await game_launcher.restart_and_load(save_name)
@@ -3062,12 +3132,213 @@ async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
     return result
 
 
+# ---------------------------------------------------------------------------
+# Multi-source Read-Only Advisor tools (MP-safe, no FireTuner required)
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_advisor_sources(ctx: Context, player: str | None = None) -> str:
+    """Probe all 5 read-only Civ 6 data channels and report what is available.
+
+    Checks: (1) FireTuner TCP 4318 (if reachable), (2) optional UI Observer Mod
+    snapshots in Lua.log, (3) native Civ 6 turn CSV/log telemetry, (4) .Civ6Save
+    Multi/Single autosave headers, and (5) live Civ 6 window visual capture.
+
+    Safe to call in multiplayer (as client or host) and when Civ 6 is closed.
+    Call this first in Advisor / Multiplayer mode to see which sources are live.
+
+    Args:
+        player: Optional player ID, nickname, or civilization name to resolve
+                your slot in multi-human games (e.g. "scythia" or "2").
+    """
+    conn = _get_game(ctx).conn
+    bundle = await probe_all_sources(conn=conn, player_hint=player)
+    return format_sources_status(bundle)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_mp_advisor_briefing(
+    ctx: Context,
+    player: str | None = None,
+    scope: str | None = None,
+    recent_turns: int = 5,
+) -> str:
+    """Get a unified, multiplayer-safe strategic briefing from all active sources.
+
+    Aggregates native Civ 6 turn logs, optional UI Observer Mod snapshots,
+    autosave setup metadata, and (when reachable) FireTuner status without
+    sending any commands to the game.
+
+    Args:
+        player: Optional player ID, nickname, or civilization name to select
+                your perspective in multi-human lobbies (overrides CIV_MCP_LOCAL_PLAYER).
+        scope: Fog-of-war filter for native logs:
+               - "fair" (default): your full stats + HUD-ribbon stats for met civs + global events.
+               - "self": strictly your own stats + global events.
+               - "all": unfiltered logs (for post-game replay analysis).
+        recent_turns: Number of past turns used for yield/military momentum deltas (default 5).
+    """
+    conn = _get_game(ctx).conn
+    return await build_advisor_briefing(
+        conn=conn,
+        player=player,
+        scope=scope,
+        recent_turns=max(1, min(recent_turns, 50)),
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_log_telemetry(
+    ctx: Context,
+    category: str = "stats",
+    player: str | None = None,
+    scope: str | None = None,
+    recent_turns: int = 5,
+) -> str:
+    """Query structured turn-by-turn telemetry from Civ 6's native Logs directory.
+
+    Works in both single-player and multiplayer client sessions with zero
+    FireTuner or mod requirements. Respects fair-play fog-of-war scoping by default.
+
+    Args:
+        category: One of "stats", "trends", "scores", "players", "builds",
+                  "combat", "diplomacy", "deals", "trade", "boosts",
+                  "great_people", "governors", "world_congress".
+        player: Optional player ID, nickname, or civilization name to pin your slot.
+        scope: "fair" (default), "self", or "all" (post-game analysis).
+        recent_turns: Turn window for trends/combat/builds/diplomacy (default 5).
+    """
+    return format_log_telemetry(
+        category=category,
+        player=player,
+        scope=scope,
+        recent_turns=max(1, min(recent_turns, 50)),
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def capture_game_screen(
+    ctx: Context,
+    region: str = "full",
+    max_width: int = 1440,
+    include_ocr: bool = False,
+) -> list[TextContent | ImageContent]:
+    """Capture a non-intrusive visual screenshot of the running Civ 6 window.
+
+    Works in 100% of multiplayer lobbies (even Internet MP with FireTuner and
+    mods disabled). Never clicks, sends keys, or steals focus. Returns an
+    attached image so multimodal agents can inspect terrain, HUD yields,
+    tech/civic progress, and tactical unit positions directly.
+
+    Args:
+        region: Screen crop preset — "full", "hud_overview", "top_bar",
+                "leader_ribbon", "minimap", "unit_or_city_panel",
+                "notifications", or "center_map".
+        max_width: Maximum output image width in pixels (default 1440).
+        include_ocr: Also attempt local OCR text extraction when available.
+    """
+    res = await asyncio.to_thread(
+        capture_game_screen_sync,
+        region=region,
+        max_width=max(320, min(max_width, 3840)),
+        include_ocr=include_ocr,
+    )
+    items: list[TextContent | ImageContent] = [TextContent(type="text", text=res.summary)]
+    if res.ok and res.base64_data is not None:
+        items.append(
+            ImageContent(
+                type="image",
+                data=res.base64_data,
+                mime_type=res.mime_type,
+            )
+        )
+    return items
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_save_timeline(
+    ctx: Context,
+    mode: str = "all",
+    include_prev: bool = False,
+    limit: int = 12,
+) -> str:
+    """Inspect .Civ6Save headers across Multi and Single autosave folders.
+
+    Extracts game setup metadata (ruleset, speed, map size, difficulty, era,
+    header civilization/leader, and turn timestamps) without touching the game.
+
+    Args:
+        mode: "all" (default), "multi", or "single".
+        include_prev: Include archived auto/prev saves (default False).
+        limit: Max saves to return, newest first (default 12).
+    """
+    return format_save_timeline(
+        mode=mode,
+        include_prev=include_prev,
+        limit=max(1, min(limit, 50)),
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_observer_snapshot(ctx: Context) -> str:
+    """Read the latest real-time snapshot emitted by the optional UI Observer Mod.
+
+    When the read-only client mod (`mods/civ6_mcp_observer`, AffectsSavedGames=0)
+    is enabled in Civ 6, it prints structured local-player JSON snapshots
+    (cities, build queues, units, visible threats, active turn status) to
+    Lua.log without needing FireTuner.
+    """
+    return format_observer_snapshot()
+
+
 async def _narrate(
     query_fn: Callable[[], Awaitable[Any]], narrate_fn: Callable[..., str]
 ) -> str:
     """Helper: call a query function then narrate the result."""
     data = await query_fn()
     return narrate_fn(data)
+
+
+def apply_server_mode_filters(
+    server: MCPServer = mcp,
+    environ: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Remove tools disallowed by the current environment configuration.
+
+    Returns the sorted list of removed tool names.
+    """
+    env = os.environ if environ is None else environ
+    removed: list[str] = []
+
+    if read_only_enabled(env):
+        for tool in list(server._tool_manager.list_tools()):
+            is_ro = bool(tool.annotations and tool.annotations.read_only_hint)
+            if not is_ro:
+                server._tool_manager.remove_tool(tool.name)
+                removed.append(tool.name)
+        ro_instructions = (
+            "Read-only Civilization VI Strategic Advisor mode (multiplayer-safe). "
+            "All mutating and destructive actions are disabled. "
+            "Start with get_advisor_sources or get_mp_advisor_briefing to inspect "
+            "live turn logs, saves, optional UI observer snapshots, screen captures, "
+            "and (if available) FireTuner state, then give clear tactical and strategic advice."
+        )
+        lowlevel = getattr(server, "_lowlevel_server", None)
+        if lowlevel is not None:
+            lowlevel.instructions = ro_instructions
+        log.info(
+            "Read-only / Advisor mode enabled — removed %d mutating/destructive tools.",
+            len(removed),
+        )
+    elif env.get("CIV_MCP_DISABLE_LUA"):
+        existing = {t.name for t in server._tool_manager.list_tools()}
+        if "run_lua" in existing:
+            server._tool_manager.remove_tool("run_lua")
+            removed.append("run_lua")
+
+    removed.sort()
+    return removed
 
 
 def main():
@@ -3087,7 +3358,6 @@ def main():
             signal.SIGTERM, lambda sig, frame: os.kill(os.getpid(), signal.SIGINT)
         )
 
-    if os.environ.get("CIV_MCP_DISABLE_LUA"):
-        mcp._tool_manager.remove_tool("run_lua")
+    apply_server_mode_filters(mcp)
 
     mcp.run(transport="stdio")

@@ -200,13 +200,16 @@ def is_game_running() -> bool:
         )
         return r.returncode == 0
     elif sys.platform == "win32":
+        no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         for name in _PROCESS_NAMES:
             r = subprocess.run(
                 ["tasklist", "/FI", f"IMAGENAME eq {name}", "/NH"],
                 capture_output=True,
                 text=True,
+                errors="replace",
+                creationflags=no_win,
             )
-            if name.lower() in r.stdout.lower():
+            if name.lower() in (r.stdout or "").lower():
                 return True
         return False
     raise NotImplementedError(f"is_game_running not supported on {sys.platform}")

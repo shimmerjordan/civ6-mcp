@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Mod id="9b8c7d6e-5f4a-4321-8765-civ6mcpobs01" version="1">
+  <Properties>
+    <Name>Civ6 MCP Observer (Read-Only)</Name>
+    <Description>Read-only client UI telemetry emitter for civ6-mcp Multiplayer Advisor. Writes fog-of-war-safe local player snapshots to Lua.log without requiring FireTuner or altering gameplay rules.</Description>
+    <Teaser>Read-only UI telemetry for civ6-mcp Advisor (AffectsSavedGames=0)</Teaser>
+    <Authors>civ6-mcp</Authors>
+    <AffectsSavedGames>0</AffectsSavedGames>
+    <SupportsSinglePlayer>1</SupportsSinglePlayer>
+    <SupportsMultiplayer>1</SupportsMultiplayer>
+    <SupportsHotSeat>1</SupportsHotSeat>
+    <CompatibleVersions>1.2,2.0</CompatibleVersions>
+  </Properties>
+  <InGameActions>
+    <AddUserInterfaces id="Civ6McpObserverUI">
+      <Properties>
+        <Context>InGame</Context>
+      </Properties>
+      <File>Civ6McpObserver.xml</File>
+    </AddUserInterfaces>
+  </InGameActions>
+  <Files>
+    <File>Civ6McpObserver.xml</File>
+    <File>Civ6McpObserver.lua</File>
+  </Files>
+</Mod>
