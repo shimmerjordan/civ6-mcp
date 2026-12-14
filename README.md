@@ -13,13 +13,13 @@ Playing a **multiplayer game with friends** (even as a client where FireTuner ma
 - **Strict Read-Only Advisor Mode (`CIV_MCP_READ_ONLY=1`)** + **Fair-Play Fog-of-War Scoping (`CIV_MCP_LOG_SCOPE=fair`)**
 - **5 Read-Only Data Channels** (Native Civ 6 CSV/Turn Logs, Live Window Visual Capture + HUD Crops, `.Civ6Save` AutoSave Headers, Optional UI-Only Observer Mod, and MP-Aware FireTuner Probe)
 - **Multiplayer Safety Guards** (waiting-on-humans `MP_WAITING` turn handling, skipping single-player `Network.SaveGame`, blocking accidental `Network.LeaveGame()` / kill / restart)
-- **Resizable, Always-on-Top Desktop GUI (`scripts/launch_gui.bat`)** with live opacity control and an embedded ConPTY `agy` interactive terminal
+- **Resizable, Always-on-Top 4-Tab Desktop GUI (`scripts/launch_gui.bat`)** with live opacity control, an embedded ConPTY `agy` interactive terminal, **Match Archiving + Turn Time-Travel (`T1..N`)**, **Historical `agy` Conversation Management** (resume/alias/note/pin/link/compact/clean), and **Self-Managed Local Storage** (custom `data_dir` migration, ZIP backup export, and safe per-bucket cleanup)
 
 ![Civ 6 MCP Advisor Desktop GUI](docs/images/advisor-gui.png)
 
 ## Capabilities
 
-82 tools covering the full gameplay loop (including 6 multi-source read-only advisor tools):
+84 tools covering the full gameplay loop (including 8 multi-source read-only advisor & match/turn context tools):
 
 - **Units** — list, move, attack, fortify, found cities, build improvements, promote, upgrade
 - **Cities** — inspect, set production, purchase units/buildings with gold, manage focus

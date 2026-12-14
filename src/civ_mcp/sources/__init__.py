@@ -17,20 +17,44 @@ from civ_mcp.sources.advisor import (
     probe_all_sources,
 )
 from civ_mcp.sources.logs import format_log_telemetry
+from civ_mcp.sources.matches import (
+    ActiveAdvisorContext,
+    MatchArchiveMeta,
+    archive_current_match,
+    delete_archived_match,
+    format_matches_and_turns,
+    get_available_turns,
+    group_saves_by_campaign,
+    list_archived_matches,
+    load_active_context,
+    rename_archived_match,
+    save_active_context,
+)
 from civ_mcp.sources.observer import format_observer_snapshot, read_observer_state
 from civ_mcp.sources.saves import format_save_timeline, list_save_metadata
 from civ_mcp.sources.screen import VALID_REGIONS, CaptureResult, capture_game_screen_sync
 
 __all__ = [
+    "ActiveAdvisorContext",
     "CaptureResult",
+    "MatchArchiveMeta",
     "VALID_REGIONS",
+    "archive_current_match",
     "build_advisor_briefing",
     "capture_game_screen_sync",
+    "delete_archived_match",
     "format_log_telemetry",
+    "format_matches_and_turns",
     "format_observer_snapshot",
     "format_save_timeline",
     "format_sources_status",
+    "get_available_turns",
+    "group_saves_by_campaign",
+    "list_archived_matches",
     "list_save_metadata",
+    "load_active_context",
     "probe_all_sources",
     "read_observer_state",
+    "rename_archived_match",
+    "save_active_context",
 ]

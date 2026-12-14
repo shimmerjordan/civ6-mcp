@@ -62,7 +62,22 @@ The companion desktop app runs locally on `127.0.0.1` (random port + per-session
 ### Features
 * **Freely resizable + Always-on-Top (`📌 置顶`) + Live Opacity slider (`45%–100%`)** — implemented via pure Win32 `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` and `SetLayeredWindowAttributes` to float smoothly over Borderless Windowed Civ 6 with zero UI-thread freeze.
 * **Embedded interactive `agy` terminal** — real PowerShell + ConPTY TTY supporting 24-bit color, Chinese IME, arrow keys, `/usage`, `/model`, `Ctrl+C` copy / `Ctrl+Shift+V` paste, live resize, and 1-click prompt buttons.
-* **Collapsible Settings & Status Sidebar** — switch read-only mode, `fair`/`self`/`all` log scope, click auto-detected human player chips to pin `CIV_MCP_LOCAL_PLAYER`, pick `agy` model/effort, sync straight to `agy mcp`, monitor all 5 data channels + Pro quota, and install the optional UI Observer Mod in one click.
+* **4-Tab Collapsible Management Sidebar**:
+  1. **`⚔️ 顾问` (Advisor & Turn Time-Travel)** — hot-swap between the **Live Match** and any **Archived Match**, scrub the **Turn Slider (`◀` / slider / `▶` / `回到最新`)** across `T1..N` without restarting `agy` (shared via `active_context.json`), fire context-aware 1-click prompts, and monitor all 5 data channels + `agy` Pro quota.
+  2. **`🗂️ 对局` (Match Archives & `.Civ6Save` Browser)** — snapshot the current live match's 18 key Civ 6 turn logs into `<data_dir>/matches/<match_id>/` before Civ 6 overwrites them on restart; rename, switch, or delete archives; browse native `.Civ6Save` folders grouped by campaign (`Multi/auto`, `Multi/auto/prev`, `Single/auto`, manual) with 1-click `看 T{N}` jump.
+  3. **`💬 会话` (Historical `agy` Conversations)** — list, search, and sort saved `agy` sessions (`agy conversations list`), attach custom **alias / note / pinned flag / linked match** (stored in `session_meta.json`), resume any past session straight inside the embedded terminal (`agy --resume <id>`), and run per-session or batch `compact` / `clean`.
+  4. **`⚙️ 设置` (Settings & Self-Managed Storage)** — toggle `CIV_MCP_READ_ONLY`, `fair`/`self`/`all` log scope, click auto-detected human chips to pin `CIV_MCP_LOCAL_PLAYER`, pick `agy` model/effort, sync straight to `agy mcp`, install the optional UI Observer Mod, and **manage local storage**:
+     * Live disk usage breakdown across 6 buckets (archived matches, screen captures, ZIP exports, diary/telemetry/GUI logs, single-player `0_MCP_*` autosaves, and `agy` conversations).
+     * **Custom data directory migration** (`CIV_MCP_DATA_DIR`, non-destructive copy + automatic MCP sync), **1-click ZIP backup export**, **Explorer folder shortcuts**, and **safe per-bucket cleanup** (never touches manual or multiplayer `.Civ6Save` files).
+
+---
+
+## 4.5 Match Archiving & Turn Time-Travel (`active_context.json`)
+
+Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
+* Click **📦 一键归档当前对局** in the `🗂️ 对局` tab to preserve the 18 lightweight turn CSVs/logs (~30–500 KB, skipping 200 MB debug dumps) alongside game setup metadata.
+* Switching the match or dragging the **Turn Slider** updates `<data_dir>/active_context.json`. Both `get_mp_advisor_briefing()` and `get_log_telemetry()` read this context dynamically — so the running `agy` agent immediately inspects **Turn `N`** (including fair-play fog-of-war met-civ filtering **as of Turn `N`**, without leaking later-turn discoveries or live FireTuner/save-header data!).
+* You can also ask `agy` directly in chat: *"Switch to turn 35 of the archived match and analyze why our science slowed down"* — it will invoke `list_matches_and_turns()` and `switch_advisor_context(match_id=..., turn=35)`.
 
 ---
 
@@ -122,8 +137,10 @@ The companion desktop app runs locally on `127.0.0.1` (random port + per-session
 ## 6. Read-Only Advisor MCP Tools Reference
 
 1. `get_advisor_sources(player=None)` — Probes all 5 channels and reports live status.
-2. `get_mp_advisor_briefing(player=None, scope=None, recent_turns=5)` — One-shot strategic briefing with trends, met rivals, diplomacy, turn-sync state, and automated warnings.
-3. `get_log_telemetry(category="stats", player=None, scope=None, recent_turns=5)` — Drill into `stats`, `trends`, `scores`, `players`, `builds`, `combat`, `diplomacy`, `deals`, `trade`, `boosts`, `great_people`, `governors`, or `world_congress`.
-4. `capture_game_screen(region="full", max_width=1440, include_ocr=False)` — Non-intrusively captures the verified Civ 6 process window and attaches an image for multimodal reasoning.
-5. `get_save_timeline(mode="all", include_prev=False, limit=12)` — Parses `Saves/Multi` and `Saves/Single` `.Civ6Save` headers.
-6. `get_observer_snapshot()` — Reads live `CIV6_MCP_OBS|` JSON snapshots from `Lua.log` when the optional UI Observer Mod is enabled.
+2. `get_mp_advisor_briefing(player=None, scope=None, recent_turns=5, match_id=None, turn=None)` — One-shot strategic briefing with trends, met rivals, diplomacy, turn-sync state, and automated warnings (honors active match/turn context or explicit `match_id`/`turn` time-travel).
+3. `get_log_telemetry(category="stats", player=None, scope=None, recent_turns=5, match_id=None, turn=None)` — Drill into `stats`, `trends`, `scores`, `players`, `builds`, `combat`, `diplomacy`, `deals`, `trade`, `boosts`, `great_people`, `governors`, or `world_congress` at latest or any historical turn `T`.
+4. `list_matches_and_turns()` — Lists the active advisor context, live match turn range, archived match snapshots, and grouped native `.Civ6Save` folders.
+5. `switch_advisor_context(match_id=None, turn=None)` — Hot-swaps the shared active match (`"live"` or archived `match_id`) and target turn (`1..N`, or `0` to return to latest) in `active_context.json`.
+6. `capture_game_screen(region="full", max_width=1440, include_ocr=False)` — Non-intrusively captures the verified Civ 6 process window and attaches an image for multimodal reasoning.
+7. `get_save_timeline(mode="all", include_prev=False, limit=12)` — Parses `Saves/Multi` and `Saves/Single` `.Civ6Save` headers.
+8. `get_observer_snapshot()` — Reads live `CIV6_MCP_OBS|` JSON snapshots from `Lua.log` when the optional UI Observer Mod is enabled.

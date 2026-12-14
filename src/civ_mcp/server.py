@@ -52,13 +52,18 @@ from civ_mcp.settings import (
     read_only_enabled,
 )
 from civ_mcp.sources import (
+    ActiveAdvisorContext,
     build_advisor_briefing,
     capture_game_screen_sync,
     format_log_telemetry,
+    format_matches_and_turns,
     format_observer_snapshot,
     format_save_timeline,
     format_sources_status,
+    get_available_turns,
+    load_active_context,
     probe_all_sources,
+    save_active_context,
 )
 from civ_mcp.web_api import (
     DISABLE_WEB_ENV,
@@ -3163,12 +3168,15 @@ async def get_mp_advisor_briefing(
     player: str | None = None,
     scope: str | None = None,
     recent_turns: int = 5,
+    match_id: str | None = None,
+    turn: int | None = None,
 ) -> str:
     """Get a unified, multiplayer-safe strategic briefing from all active sources.
 
     Aggregates native Civ 6 turn logs, optional UI Observer Mod snapshots,
     autosave setup metadata, and (when reachable) FireTuner status without
-    sending any commands to the game.
+    sending any commands to the game. Respects the active match/turn context
+    set in the GUI or via switch_advisor_context().
 
     Args:
         player: Optional player ID, nickname, or civilization name to select
@@ -3178,6 +3186,8 @@ async def get_mp_advisor_briefing(
                - "self": strictly your own stats + global events.
                - "all": unfiltered logs (for post-game replay analysis).
         recent_turns: Number of past turns used for yield/military momentum deltas (default 5).
+        match_id: Optional match archive ID (or "live" for current session).
+        turn: Optional turn number to time-travel to (filters all logs to turn <= N).
     """
     conn = _get_game(ctx).conn
     return await build_advisor_briefing(
@@ -3185,6 +3195,8 @@ async def get_mp_advisor_briefing(
         player=player,
         scope=scope,
         recent_turns=max(1, min(recent_turns, 50)),
+        match_id=match_id,
+        turn=turn if (turn is not None and turn >= 1) else None,
     )
 
 
@@ -3195,11 +3207,15 @@ async def get_log_telemetry(
     player: str | None = None,
     scope: str | None = None,
     recent_turns: int = 5,
+    match_id: str | None = None,
+    turn: int | None = None,
 ) -> str:
-    """Query structured turn-by-turn telemetry from Civ 6's native Logs directory.
+    """Query structured turn-by-turn telemetry from Civ 6's native Logs directory
+    or an archived match snapshot.
 
     Works in both single-player and multiplayer client sessions with zero
-    FireTuner or mod requirements. Respects fair-play fog-of-war scoping by default.
+    FireTuner or mod requirements. Respects fair-play fog-of-war scoping and
+    the active match/turn context by default.
 
     Args:
         category: One of "stats", "trends", "scores", "players", "builds",
@@ -3208,12 +3224,16 @@ async def get_log_telemetry(
         player: Optional player ID, nickname, or civilization name to pin your slot.
         scope: "fair" (default), "self", or "all" (post-game analysis).
         recent_turns: Turn window for trends/combat/builds/diplomacy (default 5).
+        match_id: Optional archived match ID (or "live").
+        turn: Optional turn number to time-travel to (filters all logs to turn <= N).
     """
     return format_log_telemetry(
         category=category,
         player=player,
         scope=scope,
         recent_turns=max(1, min(recent_turns, 50)),
+        match_id=match_id,
+        turn=turn if (turn is not None and turn >= 1) else None,
     )
 
 
@@ -3290,6 +3310,52 @@ async def get_observer_snapshot(ctx: Context) -> str:
     Lua.log without needing FireTuner.
     """
     return format_observer_snapshot()
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def list_matches_and_turns(ctx: Context) -> str:
+    """List the live Civ 6 match, archived historical matches, save folders, and active turn context.
+
+    Use this to discover archived match IDs and available turn ranges before
+    switching context or reviewing historical turns.
+    """
+    return format_matches_and_turns()
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def switch_advisor_context(
+    ctx: Context,
+    match_id: str | None = None,
+    turn: int | None = None,
+) -> str:
+    """Hot-switch the active advisor match archive and/or historical turn without restarting.
+
+    Shared immediately with the Desktop Companion GUI via active_context.json.
+    Never modifies the running game.
+
+    Args:
+        match_id: "live" for current Civ 6 session, or an archived match ID from list_matches_and_turns().
+        turn: Specific turn number to time-travel to (1..N), or 0 to reset back to the latest turn.
+    """
+    cur = load_active_context()
+    if match_id is not None:
+        mid = match_id.strip() or "live"
+        if mid != "live":
+            from civ_mcp.sources.matches import get_match_logs_dir
+
+            if get_match_logs_dir(mid) is None:
+                return f"Error: Archived match '{mid}' not found. Call list_matches_and_turns() to see valid IDs."
+        cur.match_id = mid
+        if turn is None:
+            cur.target_turn = None
+    if turn is not None:
+        cur.target_turn = turn if turn >= 1 else None
+
+    save_active_context(cur)
+    turns = get_available_turns(match_id=cur.match_id)
+    range_s = f"T{turns[0]}..T{turns[-1]}" if turns else "no turns"
+    t_s = f"T{cur.target_turn} (time-travel)" if cur.target_turn is not None else "Latest"
+    return f"Advisor context switched -> Match: {cur.match_id} | Turn: {t_s} (Available: {range_s})"
 
 
 async def _narrate(

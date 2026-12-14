@@ -19,6 +19,7 @@ from civ_mcp.sources.logs import (
     latest_stat_for_civ,
     read_log_telemetry,
 )
+from civ_mcp.sources.matches import resolve_effective_context
 from civ_mcp.sources.observer import ObserverState, read_observer_state
 from civ_mcp.sources.paths import get_logs_dir, get_mods_dir, get_saves_root_dir
 from civ_mcp.sources.saves import SaveMetadata, list_save_metadata
@@ -35,6 +36,8 @@ class SourceProbeBundle:
     logs: LogTelemetrySnapshot
     latest_save: SaveMetadata | None
     window: dict[str, object]
+    active_match_id: str = "live"
+    target_turn: int | None = None
 
 
 async def probe_all_sources(
@@ -43,17 +46,31 @@ async def probe_all_sources(
     logs_dir: Path | None = None,
     saves_dir: Path | None = None,
     mods_dir: Path | None = None,
+    data_dir: Path | None = None,
+    match_id: str | None = None,
+    turn: int | None = None,
     player_hint: str | None = None,
     skip_tuner: bool = False,
 ) -> SourceProbeBundle:
     """Probe all 5 independent data acquisition channels safely."""
+    eff_logs, eff_match, eff_turn = resolve_effective_context(
+        logs_dir=logs_dir, match_id=match_id, turn=turn, data_dir=data_dir
+    )
+    is_historical = (eff_match != "live") or (eff_turn is not None)
     tuner = (
-        TunerProbeResult(reachable=False, reason="Skipped")
-        if skip_tuner
+        TunerProbeResult(
+            reachable=False,
+            reason="Skipped (historical match/turn view)" if is_historical else "Skipped",
+        )
+        if (skip_tuner or is_historical)
         else await probe_tuner(conn)
     )
-    observer = read_observer_state(logs_dir=logs_dir, mods_dir=mods_dir)
-    saves = list_save_metadata(saves_root=saves_dir, mode="all", limit=3)
+    observer = read_observer_state(logs_dir=eff_logs, mods_dir=mods_dir)
+    saves = (
+        []
+        if eff_match != "live"
+        else list_save_metadata(saves_root=saves_dir, mode="all", limit=3)
+    )
     latest_save = saves[0] if saves else None
 
     obs_pid: int | None = None
@@ -61,11 +78,12 @@ async def probe_all_sources(
         obs_pid = observer.latest_snapshot["player_id"]
 
     logs = read_log_telemetry(
-        logs_dir=logs_dir,
+        logs_dir=eff_logs,
         player_hint=player_hint,
         observer_player_id=obs_pid,
         tuner_player_id=tuner.local_player_id,
         save_header_civ=latest_save.header_civ if latest_save else None,
+        as_of_turn=eff_turn,
     )
     window = get_window_status()
 
@@ -75,6 +93,8 @@ async def probe_all_sources(
         logs=logs,
         latest_save=latest_save,
         window=window,
+        active_match_id=eff_match,
+        target_turn=eff_turn,
     )
 
 
@@ -277,9 +297,12 @@ async def build_advisor_briefing(
     player: str | None = None,
     scope: str | None = None,
     recent_turns: int = 5,
+    match_id: str | None = None,
+    turn: int | None = None,
     logs_dir: Path | None = None,
     saves_dir: Path | None = None,
     mods_dir: Path | None = None,
+    data_dir: Path | None = None,
     skip_tuner: bool = False,
 ) -> str:
     """Build a unified, multiplayer-safe strategic advisor briefing."""
@@ -292,6 +315,9 @@ async def build_advisor_briefing(
         logs_dir=logs_dir,
         saves_dir=saves_dir,
         mods_dir=mods_dir,
+        data_dir=data_dir,
+        match_id=match_id,
+        turn=turn,
         player_hint=player,
         skip_tuner=skip_tuner,
     )
@@ -328,19 +354,34 @@ async def build_advisor_briefing(
             if (tuner.is_multiplayer and tuner.is_host)
             else ("mp_client" if tuner.is_multiplayer else "single_player")
         )
-    turn = (
-        tuner.turn
-        if (tuner.reachable and tuner.in_game and tuner.turn is not None)
+    is_historical = (bundle.active_match_id != "live") or (bundle.target_turn is not None)
+    turn_val = (
+        logs.latest_turn
+        if is_historical and logs.latest_turn is not None
         else (
-            obs.latest_snapshot.get("turn")
-            if obs.latest_snapshot is not None
-            else (logs.latest_turn if logs.latest_turn is not None else (sv.turn if sv else "?"))
+            tuner.turn
+            if (tuner.reachable and tuner.in_game and tuner.turn is not None)
+            else (
+                obs.latest_snapshot.get("turn")
+                if obs.latest_snapshot is not None
+                else (logs.latest_turn if logs.latest_turn is not None else (sv.turn if sv else "?"))
+            )
         )
     )
 
     lines.append(
-        f"=== Civ 6 Multiplayer Advisor Briefing (Turn {turn} | Role: {session_role} | Scope: {sc.upper()}) ==="
+        f"=== Civ 6 Multiplayer Advisor Briefing (Turn {turn_val} | Role: {session_role} | Scope: {sc.upper()}) ==="
     )
+    if is_historical:
+        range_s = (
+            f"T{logs.available_turns[0]}..T{logs.available_turns[-1]}"
+            if logs.available_turns
+            else "?"
+        )
+        tt_s = f"Time-Travel T{bundle.target_turn}" if bundle.target_turn is not None else "Latest Turn"
+        lines.append(
+            f"Context: Match={bundle.active_match_id} | View={tt_s} (Available Turns: {range_s})"
+        )
     lines.append("Active Sources: " + ", ".join(active_sources))
     if sv is not None:
         setup_bits = [
@@ -361,8 +402,8 @@ async def build_advisor_briefing(
             "Pass player='<your nickname or civ>' or set CIV_MCP_LOCAL_PLAYER to switch perspective."
         )
 
-    # Observer live section (if available — gives real-time mid-turn cities/units/tech!)
-    if obs.latest_snapshot is not None:
+    # Observer live section (only for live latest turn — never mix live mid-turn data into historical time-travel!)
+    if obs.latest_snapshot is not None and not is_historical:
         snap = obs.latest_snapshot
         lines.append("")
         lines.append("--- Live UI Observer State (Real-Time Client Snapshot) ---")

@@ -24,8 +24,30 @@ from civ_mcp.gui.config import (
     sync_agy_mcp_config,
 )
 from civ_mcp.gui.pty_session import PtySession, build_agy_launch_command
+from civ_mcp.gui.storage import (
+    clean_agy_conversations,
+    clear_storage_bucket,
+    compact_agy_conversations,
+    export_data_backup,
+    get_storage_overview,
+    list_agy_conversations,
+    migrate_data_dir,
+    open_folder_in_os,
+    save_session_meta,
+)
 from civ_mcp.sources.advisor import probe_all_sources
-from civ_mcp.sources.logs import compute_turn_sync_status
+from civ_mcp.sources.logs import compute_turn_sync_status, read_log_telemetry
+from civ_mcp.sources.matches import (
+    archive_current_match,
+    delete_archived_match,
+    get_available_turns,
+    group_saves_by_campaign,
+    list_archived_matches,
+    load_active_context,
+    rename_archived_match,
+    save_active_context,
+)
+from civ_mcp.sources.paths import get_data_dir, get_exports_dir, get_logs_dir, get_matches_dir, get_saves_root_dir
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +76,58 @@ class SettingsUpdate(BaseModel):
     agy_effort: str | None = None
     auto_launch_agy: bool | None = None
     working_dir: str | None = None
+    data_dir: str | None = None
     sync_mcp: bool = False
+
+
+class ContextUpdate(BaseModel):
+    match_id: str | None = None
+    target_turn: int | None = None  # 0 or None -> latest turn
+    reset_turn: bool = False
+    selected_save: str | None = None
+
+
+class ArchiveMatchRequest(BaseModel):
+    name: str | None = None
+    notes: str = ""
+
+
+class RenameMatchRequest(BaseModel):
+    name: str
+    notes: str | None = None
+
+
+class SessionMetaRequest(BaseModel):
+    alias: str | None = None
+    note: str | None = None
+    match_id: str | None = None
+    pinned: bool | None = None
+
+
+class ConversationCompactRequest(BaseModel):
+    ids: list[str] = []
+    delete_backups: bool = False
+
+
+class ConversationCleanRequest(BaseModel):
+    ids: list[str] = []
+    older_than: str | None = None
+    keep_recent: int | None = None
+
+
+class ClearBucketRequest(BaseModel):
+    bucket: str
+
+
+class MigrateDataDirRequest(BaseModel):
+    data_dir: str
+    copy_existing: bool = True
+    sync_mcp: bool = True
+
+
+class OpenFolderRequest(BaseModel):
+    target: str = "data_dir"  # "data_dir" | "matches" | "exports" | "saves" | custom path under known roots
+    path: str | None = None
 
 
 class GuiBackendState:
@@ -64,17 +137,31 @@ class GuiBackendState:
         self,
         *,
         settings_path: Path | None = None,
+        data_dir: Path | None = None,
+        logs_dir: Path | None = None,
+        saves_dir: Path | None = None,
         window_bridge: WindowBridge | None = None,
         token: str | None = None,
         pty_factory: Callable[..., PtySession] = PtySession,
     ) -> None:
         self.settings_path = settings_path
+        self._explicit_data_dir = data_dir
+        self._explicit_logs_dir = logs_dir
+        self._explicit_saves_dir = saves_dir
         self.settings = load_settings(settings_path)
         self.window_bridge = window_bridge or WindowBridge()
         self.token = token or secrets.token_urlsafe(24)
         self.pty_factory = pty_factory
         self.active_sessions: set[PtySession] = set()
         self._cached_models: list[dict[str, str]] | None = None
+
+    @property
+    def data_dir(self) -> Path:
+        if self._explicit_data_dir is not None:
+            return self._explicit_data_dir
+        if self.settings.data_dir:
+            return Path(self.settings.data_dir).expanduser()
+        return get_data_dir()
 
     def close_all_sessions(self) -> None:
         for sess in list(self.active_sessions):
@@ -108,6 +195,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         return {
             "settings": st.settings.to_dict(),
             "agy_command": build_agy_launch_command(st.settings),
+            "active_context": load_active_context(data_dir=st.data_dir).to_dict(),
         }
 
     @app.post("/api/config")
@@ -163,11 +251,300 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
             st._cached_models = await asyncio.to_thread(fetch_agy_models)
         return {"models": st._cached_models}
 
+    # ------------------------------------------------------------------
+    # Match Archives, Save Campaigns, & Turn Time-Travel Context
+    # ------------------------------------------------------------------
+
+    @app.get("/api/matches")
+    async def api_matches(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ctx = load_active_context(data_dir=st.data_dir)
+        live_logs_dir = st._explicit_logs_dir or get_logs_dir()
+        live_snap = await asyncio.to_thread(
+            read_log_telemetry,
+            logs_dir=live_logs_dir,
+            player_hint=st.settings.local_player or None,
+        )
+        live_turns = list(live_snap.available_turns)
+        archived = await asyncio.to_thread(list_archived_matches, st.data_dir)
+        save_groups = await asyncio.to_thread(
+            group_saves_by_campaign, st._explicit_saves_dir
+        )
+
+        # Available turns for whichever match is currently active
+        if ctx.match_id == "live":
+            active_turns = live_turns
+        else:
+            active_turns = await asyncio.to_thread(
+                get_available_turns,
+                match_id=ctx.match_id,
+                data_dir=st.data_dir,
+            )
+
+        return {
+            "active_context": ctx.to_dict(),
+            "active_turns": active_turns,
+            "live": {
+                "available": live_snap.available,
+                "latest_turn": live_snap.latest_turn,
+                "turns": live_turns,
+                "role": live_snap.lobby.role,
+                "lobby_mode": live_snap.lobby.lobby_mode,
+                "humans": [p.label for p in live_snap.human_players],
+                "updated": (
+                    f"{live_snap.last_updated:%Y-%m-%d %H:%M:%S}"
+                    if live_snap.last_updated
+                    else None
+                ),
+            },
+            "archived": [m.to_dict() for m in archived],
+            "save_groups": save_groups,
+        }
+
+    @app.post("/api/context")
+    async def api_update_context(
+        payload: ContextUpdate,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ctx = load_active_context(data_dir=st.data_dir)
+        if payload.match_id is not None:
+            mid = payload.match_id.strip() or "live"
+            if mid != "live":
+                archived_ids = {m.match_id for m in list_archived_matches(st.data_dir)}
+                if mid not in archived_ids:
+                    raise HTTPException(status_code=404, detail=f"Match '{mid}' not found")
+            if mid != ctx.match_id:
+                ctx.match_id = mid
+                # Reset turn filter when switching matches unless explicitly supplied
+                if payload.target_turn is None:
+                    ctx.target_turn = None
+        if payload.reset_turn:
+            ctx.target_turn = None
+        elif payload.target_turn is not None:
+            ctx.target_turn = payload.target_turn if payload.target_turn >= 1 else None
+        if payload.selected_save is not None:
+            ctx.selected_save = payload.selected_save.strip() or None
+
+        save_active_context(ctx, data_dir=st.data_dir)
+        turns = (
+            list(
+                read_log_telemetry(
+                    logs_dir=st._explicit_logs_dir or get_logs_dir()
+                ).available_turns
+            )
+            if ctx.match_id == "live"
+            else get_available_turns(match_id=ctx.match_id, data_dir=st.data_dir)
+        )
+        return {"active_context": ctx.to_dict(), "active_turns": turns}
+
+    @app.post("/api/matches/archive")
+    async def api_archive_match(
+        payload: ArchiveMatchRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg, meta = await asyncio.to_thread(
+            archive_current_match,
+            payload.name,
+            notes=payload.notes,
+            logs_dir=st._explicit_logs_dir,
+            saves_dir=st._explicit_saves_dir,
+            data_dir=st.data_dir,
+        )
+        return {"ok": ok, "message": msg, "match": meta.to_dict() if meta else None}
+
+    @app.post("/api/matches/{match_id}/rename")
+    async def api_rename_match(
+        match_id: str,
+        payload: RenameMatchRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg = await asyncio.to_thread(
+            rename_archived_match,
+            match_id,
+            payload.name,
+            notes=payload.notes,
+            data_dir=st.data_dir,
+        )
+        return {"ok": ok, "message": msg}
+
+    @app.delete("/api/matches/{match_id}")
+    async def api_delete_match(
+        match_id: str,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg = await asyncio.to_thread(delete_archived_match, match_id, st.data_dir)
+        return {"ok": ok, "message": msg}
+
+    # ------------------------------------------------------------------
+    # Historical agy Conversations Management
+    # ------------------------------------------------------------------
+
+    @app.get("/api/conversations")
+    async def api_conversations(
+        sort: str = "age",
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        return await asyncio.to_thread(
+            list_agy_conversations, sort=sort, limit=0, data_dir=st.data_dir
+        )
+
+    @app.post("/api/conversations/{conv_id}/meta")
+    async def api_conversation_meta(
+        conv_id: str,
+        payload: SessionMetaRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg, entry = await asyncio.to_thread(
+            save_session_meta,
+            conv_id,
+            alias=payload.alias,
+            note=payload.note,
+            match_id=payload.match_id,
+            pinned=payload.pinned,
+            data_dir=st.data_dir,
+        )
+        return {"ok": ok, "message": msg, "meta": entry}
+
+    @app.post("/api/conversations/compact")
+    async def api_conversations_compact(
+        payload: ConversationCompactRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg = await asyncio.to_thread(
+            compact_agy_conversations,
+            payload.ids,
+            delete_backups=payload.delete_backups,
+        )
+        return {"ok": ok, "message": msg}
+
+    @app.post("/api/conversations/clean")
+    async def api_conversations_clean(
+        payload: ConversationCleanRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg = await asyncio.to_thread(
+            clean_agy_conversations,
+            payload.ids,
+            older_than=payload.older_than,
+            keep_recent=payload.keep_recent,
+            data_dir=st.data_dir,
+        )
+        return {"ok": ok, "message": msg}
+
+    # ------------------------------------------------------------------
+    # Self-Managed Local Storage Dashboard & Controls
+    # ------------------------------------------------------------------
+
+    @app.get("/api/storage")
+    async def api_storage(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        return await asyncio.to_thread(
+            get_storage_overview,
+            data_dir=st.data_dir,
+            saves_dir=st._explicit_saves_dir,
+            include_agy=True,
+        )
+
+    @app.post("/api/storage/clear")
+    async def api_storage_clear(
+        payload: ClearBucketRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg = await asyncio.to_thread(
+            clear_storage_bucket,
+            payload.bucket,
+            data_dir=st.data_dir,
+            saves_dir=st._explicit_saves_dir,
+        )
+        return {"ok": ok, "message": msg}
+
+    @app.post("/api/storage/export")
+    async def api_storage_export(
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg, zpath = await asyncio.to_thread(export_data_backup, st.data_dir)
+        return {"ok": ok, "message": msg, "path": str(zpath) if zpath else None}
+
+    @app.post("/api/storage/data-dir")
+    async def api_storage_data_dir(
+        payload: MigrateDataDirRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        ok, msg, new_path = await asyncio.to_thread(
+            migrate_data_dir,
+            payload.data_dir,
+            copy_existing=payload.copy_existing,
+            old_dir=st.data_dir,
+        )
+        if not ok or new_path is None:
+            return {"ok": False, "message": msg}
+
+        st.settings.data_dir = str(new_path)
+        st._explicit_data_dir = new_path
+        save_settings(st.settings, st.settings_path)
+        sync_msg = None
+        if payload.sync_mcp:
+            _, sync_msg = await asyncio.to_thread(sync_agy_mcp_config, st.settings)
+        return {
+            "ok": True,
+            "message": msg + (f"；{sync_msg}" if sync_msg else ""),
+            "data_dir": str(new_path),
+            "settings": st.settings.to_dict(),
+        }
+
+    @app.post("/api/storage/open")
+    async def api_storage_open(
+        payload: OpenFolderRequest,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        if payload.target == "matches":
+            target = st.data_dir / "matches"
+        elif payload.target == "exports":
+            target = st.data_dir / "exports"
+        elif payload.target == "captures":
+            target = st.data_dir / "captures"
+        elif payload.target == "saves":
+            target = st._explicit_saves_dir or get_saves_root_dir()
+        elif payload.target == "custom_save" and payload.path:
+            saves_root = (st._explicit_saves_dir or get_saves_root_dir()).resolve()
+            cand = Path(payload.path).resolve()
+            if saves_root not in cand.parents and cand != saves_root:
+                return {"ok": False, "message": "拒绝打开非 Civ 6 存档目录之外的路径"}
+            target = cand
+        else:
+            target = st.data_dir
+        ok, msg = await asyncio.to_thread(open_folder_in_os, target)
+        return {"ok": ok, "message": msg}
+
+    # ------------------------------------------------------------------
+    # Live 5-Channel Data Sources & Account Status
+    # ------------------------------------------------------------------
+
     @app.get("/api/status")
     async def api_status(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
         _require_token(x_gui_token)
+        ctx = load_active_context(data_dir=st.data_dir)
         bundle, agy_info = await asyncio.gather(
-            probe_all_sources(player_hint=st.settings.local_player or None),
+            probe_all_sources(
+                player_hint=st.settings.local_player or None,
+                logs_dir=st._explicit_logs_dir if ctx.match_id == "live" else None,
+                saves_dir=st._explicit_saves_dir,
+                data_dir=st.data_dir,
+                match_id=ctx.match_id,
+                turn=ctx.target_turn,
+            ),
             asyncio.to_thread(fetch_agy_account_summary),
         )
         humans = [
@@ -183,6 +560,8 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         sv = bundle.latest_save
         sync = compute_turn_sync_status(bundle.logs)
         return {
+            "active_context": ctx.to_dict(),
+            "available_turns": list(bundle.logs.available_turns),
             "sources": {
                 "tuner": {
                     "online": bool(bundle.tuner.reachable and bundle.tuner.in_game),
@@ -243,6 +622,10 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
             "agy": agy_info,
         }
 
+    # ------------------------------------------------------------------
+    # Interactive ConPTY Terminal WebSocket (with --resume support)
+    # ------------------------------------------------------------------
+
     @app.websocket("/ws/terminal")
     async def terminal_ws(
         ws: WebSocket,
@@ -250,6 +633,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         cols: int = Query(default=100),
         rows: int = Query(default=30),
         launch_agy: bool = Query(default=False),
+        resume_id: str | None = Query(default=None),
     ) -> None:
         if not token or not secrets.compare_digest(token, st.token):
             await ws.close(code=1008)
@@ -259,7 +643,12 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         session: PtySession | None = None
         reader_task: asyncio.Task[None] | None = None
 
-        async def _spawn_session(r_cols: int, r_rows: int, auto_agy: bool) -> None:
+        async def _spawn_session(
+            r_cols: int,
+            r_rows: int,
+            auto_agy: bool,
+            res_id: str | None = None,
+        ) -> None:
             nonlocal session, reader_task
             if reader_task is not None:
                 reader_task.cancel()
@@ -274,7 +663,11 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                 session = None
 
             sess = st.pty_factory(
-                st.settings, rows=r_rows, cols=r_cols, launch_agy=auto_agy
+                st.settings,
+                rows=r_rows,
+                cols=r_cols,
+                launch_agy=auto_agy,
+                resume_id=res_id,
             )
             try:
                 await asyncio.to_thread(sess.start)
@@ -297,14 +690,14 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                         break
                 try:
                     await ws.send_json(
-                        {"type": "exit", "message": "\r\n[终端会话已退出，可点击上方“重启终端”或“启动 agy”重新开始]\r\n"}
+                        {"type": "exit", "message": "\r\n[终端会话已退出，可点击上方“启动 agy”或“纯终端”重新开始]\r\n"}
                     )
                 except Exception:
                     pass
 
             reader_task = asyncio.create_task(_pump())
 
-        await _spawn_session(cols, rows, launch_agy)
+        await _spawn_session(cols, rows, launch_agy, resume_id)
 
         try:
             while True:
@@ -326,7 +719,9 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                     c = int(msg.get("cols", cols))
                     r = int(msg.get("rows", rows))
                     auto = bool(msg.get("launch_agy", False))
-                    await _spawn_session(c, r, auto)
+                    rid = msg.get("resume_id")
+                    rid_clean = str(rid).strip() if rid else None
+                    await _spawn_session(c, r, auto, rid_clean)
         except WebSocketDisconnect:
             pass
         finally:

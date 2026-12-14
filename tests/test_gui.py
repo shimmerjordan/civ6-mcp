@@ -26,11 +26,20 @@ class FakeWindowBridge(WindowBridge):
 class FakePtySession:
     """In-memory stand-in for PtySession so WebSocket tests never spawn real shells."""
 
-    def __init__(self, settings, *, rows: int = 30, cols: int = 100, launch_agy: bool = False):
+    def __init__(
+        self,
+        settings,
+        *,
+        rows: int = 30,
+        cols: int = 100,
+        launch_agy: bool = False,
+        resume_id: str | None = None,
+    ):
         self.settings = settings
         self.rows = rows
         self.cols = cols
         self.launch_agy = launch_agy
+        self.resume_id = resume_id
         self.written: list[str] = []
         self.resizes: list[tuple[int, int]] = []
         self.closed = False
@@ -39,7 +48,8 @@ class FakePtySession:
 
     def start(self) -> None:
         self._alive = True
-        self._out.put(f"READY launch_agy={self.launch_agy} {self.cols}x{self.rows}\r\n")
+        rid_s = f" resume={self.resume_id}" if self.resume_id else ""
+        self._out.put(f"READY launch_agy={self.launch_agy}{rid_s} {self.cols}x{self.rows}\r\n")
 
     def is_alive(self) -> bool:
         return self._alive and not self.closed
@@ -76,7 +86,7 @@ class TestGuiConfig:
             font_size=40,  # clamped to 24
             read_only=True,
             log_scope="INVALID",  # falls back to fair
-            local_player="  阿丹超温柔  ",
+            local_player="  玩家小明  ",
             agy_model="gemini-4-neon-high",
             agy_effort="XHIGH",
         )
@@ -85,7 +95,7 @@ class TestGuiConfig:
         assert s.height == 2160
         assert s.font_size == 24
         assert s.log_scope == "fair"
-        assert s.local_player == "阿丹超温柔"
+        assert s.local_player == "玩家小明"
         assert s.agy_effort == "xhigh"
 
         gui_cfg.save_settings(s, path)
@@ -178,13 +188,13 @@ class TestGuiServerAndWebSocket:
         r = client.post(
             "/api/config",
             headers=headers,
-            json={"always_on_top": False, "opacity": 0.82, "local_player": "阿丹超温柔"},
+            json={"always_on_top": False, "opacity": 0.82, "local_player": "玩家小明"},
         )
         assert r.status_code == 200
         data = r.json()
         assert data["settings"]["always_on_top"] is False
         assert data["settings"]["opacity"] == pytest.approx(0.82)
-        assert data["settings"]["local_player"] == "阿丹超温柔"
+        assert data["settings"]["local_player"] == "玩家小明"
         assert bridge.calls == [(False, pytest.approx(0.82))]
 
     def test_terminal_websocket_io_resize_and_restart(self, tmp_path):

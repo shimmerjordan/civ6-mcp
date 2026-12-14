@@ -142,7 +142,7 @@ class TestMpTurnStateLua:
 
     def test_parse_mp_turn_state(self):
         st = lq.parse_mp_turn_state(
-            ["MP_TURN|true|false|62|2|false|ruichenzhao(P0),FriendB(P1)"]
+            ["MP_TURN|true|false|62|2|false|HostFriend(P0),FriendB(P1)"]
         )
         assert st is not None
         assert st.is_multiplayer is True
@@ -150,7 +150,7 @@ class TestMpTurnStateLua:
         assert st.turn == 62
         assert st.local_player_id == 2
         assert st.is_local_turn_active is False
-        assert st.waiting_humans == ("ruichenzhao(P0)", "FriendB(P1)")
+        assert st.waiting_humans == ("HostFriend(P0)", "FriendB(P1)")
 
 
 class _ScriptedMpConn:
@@ -220,18 +220,18 @@ class TestMultiplayerEndTurn:
         monkeypatch.setattr(asyncio, "sleep", no_sleep)
 
     def test_simultaneous_mp_waiting_on_human_returns_mp_waiting_not_hang(self):
-        # Entry: T62 myActive=true; after ACTION_ENDTURN: T62 myActive=false, waiting on ruichenzhao(P0)
+        # Entry: T62 myActive=true; after ACTION_ENDTURN: T62 myActive=false, waiting on HostFriend(P0)
         conn = _ScriptedMpConn(
             [
-                "MP_TURN|true|false|62|2|true|ruichenzhao(P0)",
-                "MP_TURN|true|false|62|2|false|ruichenzhao(P0)",
+                "MP_TURN|true|false|62|2|true|HostFriend(P0)",
+                "MP_TURN|true|false|62|2|false|HostFriend(P0)",
             ]
         )
         gs = _make_mp_gamestate(conn)
         result = asyncio.run(et.execute_end_turn(gs))
 
         assert result.startswith("MP_WAITING:")
-        assert "ruichenzhao(P0)" in result
+        assert "HostFriend(P0)" in result
         assert "HANG:" not in result
         assert gs._is_multiplayer is True
         assert gs._pending_end_turn is True
@@ -245,12 +245,12 @@ class TestMultiplayerEndTurn:
         assert sum("ACTION_ENDTURN" in w for w in conn.writes) == 1
 
     def test_sequential_mp_not_your_turn_sends_zero_end_turn_actions(self):
-        conn = _ScriptedMpConn(["MP_TURN|true|false|62|2|false|ruichenzhao(P0)"])
+        conn = _ScriptedMpConn(["MP_TURN|true|false|62|2|false|HostFriend(P0)"])
         gs = _make_mp_gamestate(conn)
         result = asyncio.run(et.execute_end_turn(gs))
 
         assert result.startswith("MP_WAITING:")
-        assert "ruichenzhao(P0)" in result
+        assert "HostFriend(P0)" in result
         assert not any("ACTION_ENDTURN" in w for w in conn.writes)
 
     def test_mp_turn_advance_skips_singleplayer_network_savegame(self, monkeypatch):

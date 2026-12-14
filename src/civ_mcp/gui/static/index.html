@@ -11,11 +11,13 @@
       --bg-bar: #141b26;
       --bg-panel: #111823;
       --bg-card: #182231;
+      --bg-card-2: #121a26;
       --bg-input: #0c1118;
       --border: #263449;
       --gold: #d8b262;
       --gold-soft: rgba(216, 178, 98, 0.16);
       --accent: #4aa3ff;
+      --accent-soft: rgba(74, 163, 255, 0.16);
       --green: #38c980;
       --amber: #f0ad4e;
       --red: #e06c75;
@@ -31,6 +33,7 @@
     *::-webkit-scrollbar-thumb { background: #29384e; border-radius: 999px; }
     *::-webkit-scrollbar-thumb:hover { background: #3d5270; }
     .xterm-viewport { overflow-x: hidden !important; }
+
     html, body {
       margin: 0;
       padding: 0;
@@ -44,12 +47,7 @@
       user-select: none;
     }
 
-    .app {
-      display: flex;
-      flex-direction: column;
-      width: 100vw;
-      height: 100vh;
-    }
+    .app { display: flex; flex-direction: column; width: 100vw; height: 100vh; }
 
     /* Top Control Bar */
     .topbar {
@@ -59,7 +57,7 @@
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       padding: 0 10px;
       overflow-x: auto;
       scrollbar-width: none;
@@ -69,11 +67,10 @@
     .brand {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       font-weight: 700;
       color: var(--gold);
       white-space: nowrap;
-      letter-spacing: 0.2px;
     }
     .badge {
       font-size: 11px;
@@ -83,21 +80,10 @@
       white-space: nowrap;
       border: 1px solid transparent;
     }
-    .badge-ro {
-      background: rgba(56, 201, 128, 0.14);
-      color: var(--green);
-      border-color: rgba(56, 201, 128, 0.35);
-    }
-    .badge-full {
-      background: rgba(240, 173, 78, 0.16);
-      color: var(--amber);
-      border-color: rgba(240, 173, 78, 0.4);
-    }
-    .badge-turn {
-      background: var(--gold-soft);
-      color: var(--gold);
-      border-color: rgba(216, 178, 98, 0.35);
-    }
+    .badge-ro { background: rgba(56, 201, 128, 0.14); color: var(--green); border-color: rgba(56, 201, 128, 0.35); }
+    .badge-full { background: rgba(240, 173, 78, 0.16); color: var(--amber); border-color: rgba(240, 173, 78, 0.4); }
+    .badge-turn { background: var(--gold-soft); color: var(--gold); border-color: rgba(216, 178, 98, 0.35); }
+    .badge-hist { background: var(--accent-soft); color: #8cc6ff; border-color: rgba(74, 163, 255, 0.45); }
 
     .spacer { flex: 1; min-width: 6px; }
 
@@ -107,72 +93,86 @@
       background: var(--bg-card);
       color: var(--text);
       border-radius: 6px;
-      padding: 4px 9px;
+      padding: 4px 8px;
       font-size: 12px;
       font-family: inherit;
       cursor: pointer;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 4px;
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
     .btn:hover { background: #213045; border-color: #3a4f6d; }
-    .btn.active {
-      background: var(--gold-soft);
-      border-color: var(--gold);
-      color: var(--gold);
-    }
-    .btn.primary {
-      background: rgba(74, 163, 255, 0.18);
-      border-color: rgba(74, 163, 255, 0.55);
-      color: #8cc6ff;
-    }
+    .btn:disabled { opacity: 0.5; cursor: default; }
+    .btn.active { background: var(--gold-soft); border-color: var(--gold); color: var(--gold); }
+    .btn.primary { background: rgba(74, 163, 255, 0.18); border-color: rgba(74, 163, 255, 0.55); color: #8cc6ff; }
     .btn.primary:hover { background: rgba(74, 163, 255, 0.28); }
+    .btn.danger { background: rgba(224, 108, 117, 0.14); border-color: rgba(224, 108, 117, 0.45); color: #f29ca3; }
+    .btn.danger:hover { background: rgba(224, 108, 117, 0.25); }
+    .btn.sm { padding: 2px 6px; font-size: 11px; border-radius: 5px; }
 
     .opacity-wrap {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
       color: var(--muted);
       font-size: 11px;
       white-space: nowrap;
-      padding: 0 4px;
     }
-    .opacity-wrap input[type="range"] {
-      width: 66px;
-      accent-color: var(--gold);
-      cursor: pointer;
-    }
+    .opacity-wrap input[type="range"] { width: 58px; accent-color: var(--gold); cursor: pointer; }
 
-    /* Main Split Body */
-    .main {
-      flex: 1 1 auto;
-      min-height: 0;
-      display: flex;
-      width: 100%;
-    }
+    /* Main Body */
+    .main { flex: 1 1 auto; min-height: 0; display: flex; width: 100%; }
 
-    /* Collapsible Settings Sidebar */
+    /* Collapsible Tabbed Sidebar */
     .sidebar {
-      width: 286px;
-      flex: 0 0 286px;
+      width: 312px;
+      flex: 0 0 312px;
       background: var(--bg-panel);
       border-right: 1px solid var(--border);
-      overflow-y: auto;
-      padding: 10px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
-      transition: width 0.15s ease, padding 0.15s ease;
+      min-height: 0;
+      transition: width 0.15s ease;
     }
-    .sidebar.collapsed {
-      width: 0;
-      flex-basis: 0;
-      padding: 0;
-      border-right: none;
-      overflow: hidden;
+    .sidebar.collapsed { width: 0; flex-basis: 0; border-right: none; overflow: hidden; }
+
+    .tabbar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--border);
+      background: #0e141e;
+      flex: 0 0 auto;
     }
+    .tab-btn {
+      appearance: none;
+      border: none;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 0.12s, border-color 0.12s, background 0.12s;
+    }
+    .tab-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
+    .tab-btn.active { color: var(--gold); border-bottom-color: var(--gold); background: rgba(216, 178, 98, 0.07); }
+
+    .tab-pane {
+      display: none;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .tab-pane.active { display: flex; }
 
     .card {
       background: var(--bg-card);
@@ -186,29 +186,18 @@
     .card-title {
       font-size: 11px;
       font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.6px;
+      letter-spacing: 0.4px;
       color: var(--gold);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
     }
 
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-    .field label {
-      font-size: 11px;
-      color: var(--muted);
-    }
-    .row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
+    .field { display: flex; flex-direction: column; gap: 3px; }
+    .field label { font-size: 11px; color: var(--muted); }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .row-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .check-row {
       display: flex;
       align-items: center;
@@ -217,14 +206,9 @@
       font-size: 12px;
       cursor: pointer;
     }
-    .check-row input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      accent-color: var(--gold);
-      cursor: pointer;
-    }
+    .check-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--gold); cursor: pointer; }
 
-    input[type="text"], select {
+    input[type="text"], input[type="number"], select {
       width: 100%;
       background: var(--bg-input);
       border: 1px solid var(--border);
@@ -235,15 +219,9 @@
       font-family: inherit;
       outline: none;
     }
-    input[type="text"]:focus, select:focus {
-      border-color: var(--gold);
-    }
+    input[type="text"]:focus, input[type="number"]:focus, select:focus { border-color: var(--gold); }
 
-    .chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; }
     .chip {
       font-size: 11px;
       padding: 2px 7px;
@@ -255,46 +233,76 @@
     }
     .chip:hover { border-color: var(--gold); color: var(--gold); }
 
-    .quick-grid {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-    .quick-btn {
-      width: 100%;
-      justify-content: flex-start;
-      text-align: left;
-      padding: 5px 8px;
-      font-size: 12px;
-      background: #131c29;
-    }
+    .quick-grid { display: flex; flex-direction: column; gap: 5px; }
+    .quick-btn { width: 100%; justify-content: flex-start; text-align: left; padding: 5px 8px; background: var(--bg-card-2); }
 
-    .src-list {
+    /* Turn slider */
+    .turn-controls { display: flex; align-items: center; gap: 5px; }
+    .turn-controls input[type="range"] { flex: 1; accent-color: var(--gold); cursor: pointer; }
+
+    /* Lists (Matches, Saves, Conversations, Storage) */
+    .item-list { display: flex; flex-direction: column; gap: 6px; }
+    .item-box {
+      background: var(--bg-card-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 8px;
       display: flex;
       flex-direction: column;
-      gap: 5px;
-      font-size: 11px;
+      gap: 4px;
     }
-    .src-item {
-      display: flex;
-      align-items: flex-start;
-      gap: 6px;
-      line-height: 1.35;
-    }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      margin-top: 3px;
-      flex: 0 0 8px;
-      background: #526175;
-    }
+    .item-box.active-item { border-color: var(--gold); background: rgba(216, 178, 98, 0.08); }
+    .item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .item-head .item-meta { white-space: nowrap; flex-shrink: 0; }
+    .item-title { font-size: 12px; font-weight: 600; color: var(--text); word-break: break-word; flex: 1; min-width: 0; }
+    .item-title.clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .item-meta { font-size: 11px; color: var(--muted); line-height: 1.35; word-break: break-word; }
+    .item-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+
+    .src-list { display: flex; flex-direction: column; gap: 5px; font-size: 11px; }
+    .src-item { display: flex; align-items: flex-start; gap: 6px; line-height: 1.35; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 3px; flex: 0 0 8px; background: #526175; }
     .dot.on { background: var(--green); box-shadow: 0 0 6px rgba(56, 201, 128, 0.55); }
     .dot.warn { background: var(--amber); }
     .src-detail { color: var(--muted); word-break: break-word; }
     .src-name { color: var(--text); font-weight: 600; }
 
-    /* Embedded Terminal Pane */
+    details.save-group {
+      background: var(--bg-card-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    details.save-group summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .save-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 0;
+      border-top: 1px solid rgba(38, 52, 73, 0.6);
+      font-size: 11px;
+    }
+
+    .inline-edit {
+      margin-top: 5px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    /* Terminal Pane */
     .terminal-wrap {
       flex: 1 1 auto;
       min-width: 0;
@@ -304,13 +312,7 @@
       background: #0b0f16;
       position: relative;
     }
-    #terminal {
-      flex: 1 1 auto;
-      width: 100%;
-      height: 100%;
-      padding: 6px 6px 4px 8px;
-      overflow: hidden;
-    }
+    #terminal { flex: 1 1 auto; width: 100%; height: 100%; padding: 6px 6px 4px 8px; overflow: hidden; }
     .xterm { height: 100%; }
 
     /* Toast */
@@ -330,12 +332,37 @@
       transform: translateY(8px);
       transition: opacity 0.18s, transform 0.18s;
       z-index: 999;
-      max-width: 380px;
+      max-width: 400px;
     }
-    .toast.show {
-      opacity: 1;
-      transform: translateY(0);
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    /* In-DOM Modal (avoids WebView2 TopMost native dialog z-order issues) */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 10, 16, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1200;
+      padding: 16px;
     }
+    .modal-backdrop.show { display: flex; }
+    .modal-box {
+      width: 100%;
+      max-width: 340px;
+      background: var(--bg-card);
+      border: 1px solid var(--gold);
+      border-radius: 9px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.6);
+    }
+    .modal-title { font-size: 13px; font-weight: 700; color: var(--gold); }
+    .modal-msg { font-size: 12px; color: var(--text); line-height: 1.45; word-break: break-word; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 2px; }
   </style>
 </head>
 <body>
@@ -347,116 +374,233 @@
 
       <div class="spacer"></div>
 
-      <button id="pinBtn" class="btn active" title="切换窗口始终置顶">📌 置顶</button>
-
+      <button id="pinBtn" class="btn active" title="切换窗口始终置顶">📌 已置顶</button>
       <div class="opacity-wrap" title="调整窗口透明度（覆盖在游戏上方时非常实用）">
         <span>透明</span>
         <input id="opacitySlider" type="range" min="45" max="100" value="96" />
         <span id="opacityVal">96%</span>
       </div>
 
-      <button id="toggleSidebarBtn" class="btn" title="折叠或展开左侧设置栏">⚙️ 设置</button>
-      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动 agy">▶ 启动 agy</button>
+      <button id="toggleSidebarBtn" class="btn active" title="折叠或展开左侧管理面板">☰ 面板</button>
+      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动新 agy 会话">▶ 启动 agy</button>
       <button id="shellBtn" class="btn" title="重启为干净的 PowerShell 命令行">💻 纯终端</button>
     </div>
 
     <div class="main">
       <aside id="sidebar" class="sidebar">
-        <!-- Quick Prompts -->
-        <div class="card">
-          <div class="card-title">
-            <span>一键发送给 agy</span>
-            <span style="color: var(--muted); font-weight: 400;">直输终端</span>
-          </div>
-          <div class="quick-grid">
-            <button class="btn quick-btn" data-prompt="调用 civ6 的 get_mp_advisor_briefing 分析我当前回合局势，并给出 3 条最优先的操作建议。">📊 本回合局势与策略建议</button>
-            <button class="btn quick-btn" data-prompt="调用 civ6 的 capture_game_screen(region='full') 查看我当前的游戏画面与地形/单位阵型，给出具体战术建议。">📷 截屏分析当前战场</button>
-            <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry(category='trends') 和 get_log_telemetry(category='combat')，复盘近 5 回合产出变化与战况。">⚔️ 近 5 回合趋势与战况</button>
-            <button class="btn quick-btn" data-prompt="调用 civ6 的 get_advisor_sources 检查 5 个数据源当前状态。">🔍 探测 5 通道数据源</button>
-            <button class="btn quick-btn" data-prompt="/usage">📈 查看 Pro 额度 (/usage)</button>
-          </div>
+        <div class="tabbar">
+          <button class="tab-btn active" data-tab="advisor">⚔️ 顾问</button>
+          <button class="tab-btn" data-tab="matches">🗂️ 对局</button>
+          <button class="tab-btn" data-tab="sessions">💬 会话</button>
+          <button class="tab-btn" data-tab="settings">⚙️ 设置</button>
         </div>
 
-        <!-- MP & Advisor Settings -->
-        <div class="card">
-          <div class="card-title"><span>联机与 MCP 设置</span></div>
+        <!-- TAB 1: ADVISOR & TURN TIME-TRAVEL -->
+        <section id="tab-advisor" class="tab-pane active">
+          <div class="card">
+            <div class="card-title">
+              <span>当前对局与回合切换</span>
+              <span id="ctxSyncNote" style="color: var(--muted); font-weight: 400;">热切换</span>
+            </div>
 
-          <label class="check-row" title="移除全部写操作、过回合、读档与强杀工具，保障联机零误操作">
-            <span>严格只读模式 (READ_ONLY)</span>
-            <input id="readOnlyChk" type="checkbox" checked />
-          </label>
+            <div class="field">
+              <label for="quickMatchSel">当前分析对局（免重启 agy 即时生效）</label>
+              <select id="quickMatchSel">
+                <option value="live">🟢 实时对局 (Live)</option>
+              </select>
+            </div>
 
-          <div class="field">
-            <label for="logScopeSel">原生日志视野过滤 (CIV_MCP_LOG_SCOPE)</label>
-            <select id="logScopeSel">
-              <option value="fair">fair — 熟人局公平视野（推荐）</option>
-              <option value="self">self — 仅看自己与公共信息</option>
-              <option value="all">all — 全量无过滤（赛后复盘）</option>
-            </select>
+            <div class="field">
+              <div class="row">
+                <label>回合时间轴：<strong id="turnSliderLabel" style="color: var(--gold);">最新回合</strong></label>
+                <button id="turnLatestBtn" class="btn sm" title="回到当前对局最新回合">回到最新</button>
+              </div>
+              <div class="turn-controls">
+                <button id="turnPrevBtn" class="btn sm" title="上一回合">◀</button>
+                <input id="turnSlider" type="range" min="1" max="1" value="1" disabled />
+                <button id="turnNextBtn" class="btn sm" title="下一回合">▶</button>
+              </div>
+              <div id="turnRangeMeta" class="item-meta">可用回合范围：等待探测...</div>
+            </div>
           </div>
 
-          <div class="field">
-            <label for="localPlayerInput">固定本机玩家视角 (昵称 / 文明 / ID)</label>
-            <input id="localPlayerInput" type="text" placeholder="留空自动识别，如 阿丹超温柔 / scythia" />
-            <div id="humanChips" class="chips"></div>
+          <div class="card">
+            <div class="card-title">
+              <span>一键发送给 agy</span>
+              <span style="color: var(--muted); font-weight: 400;">直输终端</span>
+            </div>
+            <div class="quick-grid">
+              <button class="btn quick-btn" data-prompt-kind="briefing">📊 分析当前选定回合局势与建议</button>
+              <button class="btn quick-btn" data-prompt="调用 civ6 的 capture_game_screen(region='full') 查看我当前的游戏画面与地形/单位阵型，给出具体战术建议。">📷 截屏分析当前战场</button>
+              <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry(category='trends') 和 get_log_telemetry(category='combat')，复盘近 5 回合产出变化与战况。">⚔️ 近 5 回合趋势与战况</button>
+              <button class="btn quick-btn" data-prompt="调用 civ6 的 list_matches_and_turns 查看当前对局上下文、归档列表和可用回合范围。">🗂️ 查看对局与回合上下文</button>
+              <button class="btn quick-btn" data-prompt="/usage">📈 查看 Pro 额度 (/usage)</button>
+            </div>
           </div>
 
-          <button id="saveSyncBtn" class="btn primary" style="justify-content: center;">
-            💾 保存并同步到 agy MCP
-          </button>
-        </div>
+          <div class="card">
+            <div class="card-title">
+              <span>数据源与 agy 状态</span>
+              <button id="refreshStatusBtn" class="btn sm">刷新</button>
+            </div>
+            <div id="sourcesList" class="src-list">
+              <div class="src-detail">正在探测数据源...</div>
+            </div>
+            <div id="agyAccountBox" class="src-detail" style="border-top: 1px solid var(--border); padding-top: 6px; font-size: 11px;"></div>
+          </div>
+        </section>
 
-        <!-- agy CLI Options -->
-        <div class="card">
-          <div class="card-title">
-            <span>agy 启动选项</span>
-            <button id="refreshModelsBtn" class="btn" style="padding: 1px 6px; font-size: 11px;">刷新模型</button>
+        <!-- TAB 2: MATCHES & SAVES -->
+        <section id="tab-matches" class="tab-pane">
+          <div class="card">
+            <div class="card-title">
+              <span>归档当前对局（防重启覆盖日志）</span>
+              <button id="refreshMatchesBtn" class="btn sm">刷新</button>
+            </div>
+            <div class="item-meta">Civ 6 每次重启都会覆盖本地 Logs/*.csv，归档后可随时切换回来按回合复盘。</div>
+            <input id="archiveNameInput" type="text" placeholder="可选名称，如：熟人局斯基泰T62" />
+            <div class="row">
+              <button id="archiveNowBtn" class="btn primary" style="flex: 1;">📦 一键归档当前对局</button>
+              <button id="switchLiveBtn" class="btn" title="切回实时对局最新回合">🟢 切回实时</button>
+            </div>
           </div>
 
-          <div class="field">
-            <label for="modelSel">模型 (--model)</label>
-            <select id="modelSel">
-              <option value="">跟随 agy 默认模型</option>
-            </select>
+          <div class="card">
+            <div class="card-title">
+              <span>已归档历史对局 (<span id="archivedCount">0</span>)</span>
+              <button class="btn sm" data-open-folder="matches">📂 目录</button>
+            </div>
+            <div id="archivedMatchesList" class="item-list">
+              <div class="item-meta">暂无归档对局</div>
+            </div>
           </div>
 
-          <div class="field">
-            <label for="effortSel">思考强度 (--effort)</label>
-            <select id="effortSel">
-              <option value="">默认</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
-              <option value="max">max</option>
-            </select>
+          <div class="card">
+            <div class="card-title">
+              <span>本地 .Civ6Save 存档分组</span>
+              <button class="btn sm" data-open-folder="saves">📂 存档目录</button>
+            </div>
+            <div id="saveGroupsList" class="item-list">
+              <div class="item-meta">正在读取本地存档...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: HISTORICAL CONVERSATIONS -->
+        <section id="tab-sessions" class="tab-pane">
+          <div class="card">
+            <div class="card-title">
+              <span>agy 历史会话 (<span id="convCount">0</span> · <span id="convTotalSize">0 B</span>)</span>
+              <button id="refreshConvsBtn" class="btn sm">刷新</button>
+            </div>
+            <div class="row">
+              <input id="convSearchInput" type="text" placeholder="搜索标题、备注或 ID..." style="flex: 1;" />
+              <select id="convSortSel" style="width: 82px;">
+                <option value="age">按时间</option>
+                <option value="size">按体积</option>
+              </select>
+            </div>
+            <div id="convList" class="item-list">
+              <div class="item-meta">正在加载历史会话...</div>
+            </div>
           </div>
 
-          <label class="check-row">
-            <span>打开窗口自动启动 agy</span>
-            <input id="autoLaunchChk" type="checkbox" checked />
-          </label>
+          <div class="card">
+            <div class="card-title"><span>批量清理与压缩维护</span></div>
+            <div class="row" style="font-size: 11px; color: var(--muted);">
+              <span>保留最近</span>
+              <input id="keepRecentInput" type="number" min="1" max="100" value="10" style="width: 56px;" />
+              <span>条，清理早于</span>
+              <input id="olderThanInput" type="text" value="14d" style="width: 54px;" title="例如 7d, 14d, 24h" />
+            </div>
+            <div class="row">
+              <button id="batchCleanConvsBtn" class="btn danger sm" style="flex: 1;">🧹 清理旧会话</button>
+              <button id="deleteBackupsBtn" class="btn sm" style="flex: 1;">🗜️ 删压缩备份</button>
+            </div>
+          </div>
+        </section>
 
-          <div class="row" style="font-size: 12px;">
-            <span style="color: var(--muted);">终端字号 (<span id="fontSizeVal">13</span>px)</span>
-            <input id="fontSizeSlider" type="range" min="11" max="18" value="13" style="width: 110px; accent-color: var(--gold);" />
-          </div>
-        </div>
+        <!-- TAB 4: SETTINGS & SELF-MANAGED STORAGE -->
+        <section id="tab-settings" class="tab-pane">
+          <div class="card">
+            <div class="card-title"><span>联机与 MCP 设置</span></div>
 
-        <!-- Live Data Sources & Account -->
-        <div class="card">
-          <div class="card-title">
-            <span>数据源与 agy 状态</span>
-            <button id="refreshStatusBtn" class="btn" style="padding: 1px 6px; font-size: 11px;">刷新</button>
+            <label class="check-row" title="移除全部写操作、过回合、读档与强杀工具，保障联机零误操作">
+              <span>严格只读模式 (READ_ONLY)</span>
+              <input id="readOnlyChk" type="checkbox" checked />
+            </label>
+
+            <div class="field">
+              <label for="logScopeSel">原生日志视野过滤 (CIV_MCP_LOG_SCOPE)</label>
+              <select id="logScopeSel">
+                <option value="fair">fair — 熟人局公平视野（推荐）</option>
+                <option value="self">self — 仅看自己与公共信息</option>
+                <option value="all">all — 全量无过滤（赛后复盘）</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="localPlayerInput">固定本机玩家视角 (昵称 / 文明 / ID)</label>
+              <input id="localPlayerInput" type="text" placeholder="留空自动识别，如 Player1 / scythia" />
+              <div id="humanChips" class="chips"></div>
+            </div>
+
+            <div class="row">
+              <button id="saveSyncBtn" class="btn primary" style="flex: 1;">💾 保存并同步 agy MCP</button>
+            </div>
           </div>
-          <div id="sourcesList" class="src-list">
-            <div class="src-detail">正在探测数据源...</div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>agy 启动选项与 Mod</span>
+              <button id="refreshModelsBtn" class="btn sm">刷新模型</button>
+            </div>
+            <div class="field">
+              <label for="modelSel">模型 (--model)</label>
+              <select id="modelSel"><option value="">跟随 agy 默认模型</option></select>
+            </div>
+            <div class="field">
+              <label for="effortSel">思考强度 (--effort)</label>
+              <select id="effortSel">
+                <option value="">默认</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+            <label class="check-row">
+              <span>打开窗口自动启动 agy</span>
+              <input id="autoLaunchChk" type="checkbox" checked />
+            </label>
+            <div class="row" style="font-size: 12px;">
+              <span style="color: var(--muted);">终端字号 (<span id="fontSizeVal">13</span>px)</span>
+              <input id="fontSizeSlider" type="range" min="11" max="18" value="13" style="width: 110px; accent-color: var(--gold);" />
+            </div>
+            <button id="installModBtn" class="btn sm" style="width: 100%;">🧩 安装可选 UI 观测 Mod 到游戏目录</button>
           </div>
-          <div id="agyAccountBox" class="src-detail" style="border-top: 1px solid var(--border); padding-top: 6px; font-size: 11px;"></div>
-          <button id="installModBtn" class="btn" style="justify-content: center; font-size: 11px;">
-            🧩 安装可选 UI 观测 Mod 到游戏目录
-          </button>
-        </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>自主数据存储管理</span>
+              <button id="refreshStorageBtn" class="btn sm">刷新</button>
+            </div>
+
+            <div class="field">
+              <label for="dataDirInput">本地数据存储目录（归档 / 会话备注 / 截图 / 备份）</label>
+              <input id="dataDirInput" type="text" placeholder="默认 ~/.civ6-mcp，可改如 E:\Civ6AdvisorData" />
+              <div class="row" style="margin-top: 3px;">
+                <button id="migrateDataDirBtn" class="btn sm primary" style="flex: 1;">📁 迁移/切换目录</button>
+                <button class="btn sm" data-open-folder="data_dir">📂 打开</button>
+                <button id="exportBackupBtn" class="btn sm">📦 导出 ZIP</button>
+              </div>
+            </div>
+
+            <div id="storageTotalLine" class="item-meta">总本地占用：计算中...</div>
+            <div id="storageBucketsList" class="item-list"></div>
+          </div>
+        </section>
       </aside>
 
       <main class="terminal-wrap">
@@ -466,23 +610,39 @@
   </div>
 
   <div id="toast" class="toast"></div>
+  <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div id="modalTitle" class="modal-title">确认操作</div>
+      <div id="modalMsg" class="modal-msg"></div>
+      <input id="modalInput" type="text" style="display:none;" />
+      <div class="modal-actions">
+        <button id="modalCancelBtn" class="btn">取消</button>
+        <button id="modalOkBtn" class="btn primary">确定</button>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/vendor/xterm.js"></script>
   <script src="/static/vendor/addon-fit.js"></script>
   <script>
     const GUI_TOKEN = "__GUI_TOKEN__";
-    const apiHeaders = {
-      "Content-Type": "application/json",
-      "X-Gui-Token": GUI_TOKEN,
-    };
+    const apiHeaders = { "Content-Type": "application/json", "X-Gui-Token": GUI_TOKEN };
 
     let currentSettings = {};
+    let activeContext = { match_id: "live", target_turn: null };
+    let activeTurns = [];
+    let cachedMatches = { live: {}, archived: [], save_groups: [] };
+    let cachedConvs = [];
     let ws = null;
     let term = null;
     let fitAddon = null;
     let resizeTimer = null;
 
     const $ = (id) => document.getElementById(id);
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
 
     function showToast(msg, ms = 2600) {
       const el = $("toast");
@@ -492,6 +652,44 @@
       el._t = setTimeout(() => el.classList.remove("show"), ms);
     }
 
+    function openModal({ title = "确认操作", message = "", mode = "confirm", defaultValue = "", danger = false }) {
+      return new Promise((resolve) => {
+        const bd = $("modalBackdrop");
+        const input = $("modalInput");
+        const okBtn = $("modalOkBtn");
+        const cancelBtn = $("modalCancelBtn");
+        $("modalTitle").textContent = title;
+        $("modalMsg").textContent = message;
+        input.style.display = mode === "prompt" ? "block" : "none";
+        input.value = defaultValue || "";
+        okBtn.className = danger ? "btn danger" : "btn primary";
+        bd.classList.add("show");
+        setTimeout(() => (mode === "prompt" ? input.focus() : okBtn.focus()), 20);
+
+        const cleanup = (val) => {
+          bd.classList.remove("show");
+          okBtn.onclick = null;
+          cancelBtn.onclick = null;
+          bd.onclick = null;
+          document.removeEventListener("keydown", onKey);
+          resolve(val);
+        };
+        const submit = () => cleanup(mode === "prompt" ? input.value : true);
+        const cancel = () => cleanup(mode === "prompt" ? null : false);
+        const onKey = (ev) => {
+          if (ev.key === "Escape") { ev.preventDefault(); cancel(); }
+          else if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+        };
+        okBtn.onclick = submit;
+        cancelBtn.onclick = cancel;
+        bd.onclick = (ev) => { if (ev.target === bd) cancel(); };
+        document.addEventListener("keydown", onKey);
+      });
+    }
+
+    const uiConfirm = (message, danger = true) => openModal({ title: "确认操作", message, mode: "confirm", danger });
+    const uiPrompt = (title, message, defaultValue = "") => openModal({ title, message, mode: "prompt", defaultValue });
+
     async function apiGet(path) {
       const res = await fetch(path, { headers: { "X-Gui-Token": GUI_TOKEN } });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -499,15 +697,27 @@
     }
 
     async function apiPost(path, body = {}) {
-      const res = await fetch(path, {
-        method: "POST",
-        headers: apiHeaders,
-        body: JSON.stringify(body),
-      });
+      const res = await fetch(path, { method: "POST", headers: apiHeaders, body: JSON.stringify(body) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     }
 
+    async function apiDelete(path) {
+      const res = await fetch(path, { method: "DELETE", headers: { "X-Gui-Token": GUI_TOKEN } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    /* ---------------- Tabs ---------------- */
+    function switchTab(tabName) {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
+      if (tabName === "matches") loadMatches();
+      if (tabName === "sessions") loadConversations();
+      if (tabName === "settings") loadStorage();
+    }
+
+    /* ---------------- Settings UI ---------------- */
     function applySettingsToUI(s) {
       currentSettings = s;
       $("pinBtn").classList.toggle("active", !!s.always_on_top);
@@ -528,6 +738,7 @@
       $("localPlayerInput").value = s.local_player || "";
       $("effortSel").value = s.agy_effort || "";
       $("autoLaunchChk").checked = !!s.auto_launch_agy;
+      if (s.data_dir) $("dataDirInput").value = s.data_dir;
 
       const fs = s.font_size || 13;
       $("fontSizeSlider").value = fs;
@@ -544,12 +755,345 @@
     async function savePartial(patch, syncMcp = false) {
       const data = await apiPost("/api/config", { ...patch, sync_mcp: syncMcp });
       applySettingsToUI(data.settings);
-      if (syncMcp && data.sync_message) {
-        showToast(data.sync_message, 3400);
-      }
+      if (syncMcp && data.sync_message) showToast(data.sync_message, 3400);
       return data;
     }
 
+    /* ---------------- Context & Turn Slider ---------------- */
+    function renderContextControls() {
+      const mid = activeContext.match_id || "live";
+      const tt = activeContext.target_turn;
+      const sel = $("quickMatchSel");
+      sel.innerHTML = "";
+
+      const liveOpt = document.createElement("option");
+      const liveMax = cachedMatches.live?.latest_turn;
+      liveOpt.value = "live";
+      liveOpt.textContent = `🟢 实时对局 (Live${liveMax ? ` · T${liveMax}` : ""})`;
+      sel.appendChild(liveOpt);
+
+      for (const m of cachedMatches.archived || []) {
+        const opt = document.createElement("option");
+        opt.value = m.match_id;
+        opt.textContent = `📦 ${m.name} (T${m.min_turn || "?"}–T${m.max_turn || "?"})`;
+        sel.appendChild(opt);
+      }
+      sel.value = mid;
+
+      // Turn slider
+      const slider = $("turnSlider");
+      if (activeTurns.length > 0) {
+        const minT = activeTurns[0];
+        const maxT = activeTurns[activeTurns.length - 1];
+        slider.disabled = false;
+        slider.min = String(minT);
+        slider.max = String(maxT);
+        slider.value = String(tt ?? maxT);
+        $("turnSliderLabel").textContent = tt ? `T${tt} (历史时间轴)` : `最新 (T${maxT})`;
+        $("turnRangeMeta").textContent = `可用回合：T${minT} – T${maxT}（共 ${activeTurns.length} 回合）`;
+      } else {
+        slider.disabled = true;
+        $("turnSliderLabel").textContent = tt ? `T${tt}` : "最新回合";
+        $("turnRangeMeta").textContent = "暂无可切换的历史回合日志";
+      }
+
+      // Top bar badge
+      const badge = $("turnBadge");
+      if (mid !== "live" || tt) {
+        badge.className = "badge badge-hist";
+        const mName = mid === "live" ? "实时" : ((cachedMatches.archived || []).find((x) => x.match_id === mid)?.name || mid).slice(0, 12);
+        badge.textContent = tt ? `${mName} · T${tt}` : `${mName} · 最新`;
+      } else {
+        badge.className = "badge badge-turn";
+        const maxT = activeTurns.length ? activeTurns[activeTurns.length - 1] : null;
+        const modeTxt = cachedMatches.live?.lobby_mode ? ` · ${cachedMatches.live.lobby_mode}` : "";
+        badge.textContent = maxT ? `T${maxT}${modeTxt}` : "T?";
+      }
+    }
+
+    async function setAdvisorContext(patch, silent = false) {
+      const data = await apiPost("/api/context", patch);
+      activeContext = data.active_context;
+      activeTurns = data.active_turns || [];
+      renderContextControls();
+      renderArchivedMatchesList();
+      if (!silent) {
+        const tTxt = activeContext.target_turn ? `T${activeContext.target_turn}` : "最新回合";
+        showToast(`已热切换上下文：${activeContext.match_id === "live" ? "实时对局" : activeContext.match_id} · ${tTxt}`, 2200);
+      }
+      loadStatus();
+    }
+
+    /* ---------------- Matches & Saves Tab ---------------- */
+    function renderArchivedMatchesList() {
+      const list = $("archivedMatchesList");
+      const items = cachedMatches.archived || [];
+      $("archivedCount").textContent = String(items.length);
+      if (!items.length) {
+        list.innerHTML = '<div class="item-meta">暂无归档对局，点击上方按钮可一键保存当前实时日志快照。</div>';
+        return;
+      }
+      list.innerHTML = "";
+      for (const m of items) {
+        const isActive = activeContext.match_id === m.match_id;
+        const box = document.createElement("div");
+        box.className = `item-box${isActive ? " active-item" : ""}`;
+        const sizeKb = Math.max(1, Math.round((m.size_bytes || 0) / 1024));
+        const setup = Object.values(m.game_setup || {}).join(" · ");
+        const line2 = [...(m.humans || []), m.created_at].filter(Boolean).join(" · ");
+        box.innerHTML = `
+          <div class="item-head">
+            <span class="item-title">${isActive ? "⭐ " : ""}${esc(m.name)}</span>
+            <span class="item-meta">T${m.min_turn || "?"}–T${m.max_turn || "?"} · ${sizeKb}KB</span>
+          </div>
+          <div class="item-meta">${esc(m.role)}${setup ? " · " + esc(setup) : ""}${line2 ? "<br>" + esc(line2) : ""}</div>
+          <div class="item-actions">
+            <button class="btn sm ${isActive ? "active" : "primary"}" data-act="use">${isActive ? "当前查看中" : "切换到此对局"}</button>
+            <button class="btn sm" data-act="rename">改名</button>
+            <button class="btn sm danger" data-act="del">删除</button>
+          </div>
+        `;
+        box.querySelector('[data-act="use"]').onclick = () => setAdvisorContext({ match_id: m.match_id, reset_turn: true });
+        box.querySelector('[data-act="rename"]').onclick = async () => {
+          const next = await uiPrompt("重命名归档对局", "输入新的对局名称：", m.name);
+          if (!next || !next.trim()) return;
+          const r = await apiPost(`/api/matches/${encodeURIComponent(m.match_id)}/rename`, { name: next.trim() });
+          showToast(r.message);
+          loadMatches();
+        };
+        box.querySelector('[data-act="del"]').onclick = async () => {
+          if (!(await uiConfirm(`确定删除归档对局「${m.name}」？此操作不会影响《文明 6》游戏存档。`))) return;
+          const r = await apiDelete(`/api/matches/${encodeURIComponent(m.match_id)}`);
+          showToast(r.message);
+          loadMatches();
+        };
+        list.appendChild(box);
+      }
+    }
+
+    function renderSaveGroups() {
+      const wrap = $("saveGroupsList");
+      const groups = cachedMatches.save_groups || [];
+      if (!groups.length) {
+        wrap.innerHTML = '<div class="item-meta">未在 Civ 6 Saves 目录找到 .Civ6Save 文件。</div>';
+        return;
+      }
+      wrap.innerHTML = "";
+      for (const g of groups) {
+        const det = document.createElement("details");
+        det.className = "save-group";
+        if (g.category === "multi_auto") det.open = true;
+        det.innerHTML = `
+          <summary>
+            <span>${esc(g.label)} (${g.count})</span>
+            <span class="item-meta">最新 T${g.latest_turn ?? "?"}</span>
+          </summary>
+          <div class="row" style="margin: 5px 0;">
+            <span class="item-meta">${esc([g.era, g.difficulty, g.speed].filter(Boolean).join(" · "))}</span>
+            <button class="btn sm" data-open-path="${esc(g.folder)}">📂 打开</button>
+          </div>
+          <div class="save-rows"></div>
+        `;
+        det.querySelector("[data-open-path]").onclick = async (e) => {
+          e.stopPropagation();
+          const r = await apiPost("/api/storage/open", { target: "custom_save", path: g.folder });
+          showToast(r.message, 2000);
+        };
+        const rows = det.querySelector(".save-rows");
+        for (const s of (g.saves || []).slice(0, 12)) {
+          const row = document.createElement("div");
+          row.className = "save-row";
+          row.innerHTML = `
+            <div>
+              <div style="color:var(--text);font-weight:600;">${esc(s.name)} ${s.turn != null ? `(T${s.turn})` : ""}</div>
+              <div class="item-meta">${esc(s.modified)} · ${s.size_kb} KB</div>
+            </div>
+            ${s.turn != null ? `<button class="btn sm" title="将时间轴切换到 T${s.turn} 对应日志">看 T${s.turn}</button>` : ""}
+          `;
+          const jumpBtn = row.querySelector("button");
+          if (jumpBtn && s.turn != null) {
+            jumpBtn.onclick = async () => {
+              const patch = { target_turn: s.turn, selected_save: s.name };
+              if (g.category === "multi_auto") patch.match_id = "live";
+              await setAdvisorContext(patch);
+              switchTab("advisor");
+            };
+          }
+          rows.appendChild(row);
+        }
+        wrap.appendChild(det);
+      }
+    }
+
+    async function loadMatches() {
+      try {
+        const data = await apiGet("/api/matches");
+        cachedMatches = data;
+        activeContext = data.active_context || { match_id: "live", target_turn: null };
+        activeTurns = data.active_turns || [];
+        renderContextControls();
+        renderArchivedMatchesList();
+        renderSaveGroups();
+      } catch (err) {
+        showToast(`加载对局列表失败: ${err.message}`);
+      }
+    }
+
+    /* ---------------- Historical Conversations Tab ---------------- */
+    function renderConversations() {
+      const list = $("convList");
+      const q = ($("convSearchInput").value || "").trim().toLowerCase();
+      const filtered = cachedConvs.filter((c) => {
+        if (!q) return true;
+        return (
+          (c.title || "").toLowerCase().includes(q) ||
+          (c.alias || "").toLowerCase().includes(q) ||
+          (c.note || "").toLowerCase().includes(q) ||
+          (c.id || "").toLowerCase().includes(q)
+        );
+      });
+      if (!filtered.length) {
+        list.innerHTML = '<div class="item-meta">没有匹配的历史会话。</div>';
+        return;
+      }
+      list.innerHTML = "";
+      for (const c of filtered) {
+        const box = document.createElement("div");
+        box.className = `item-box${c.pinned ? " active-item" : ""}`;
+        const displayTitle = c.alias || c.title;
+        const matchObj = (cachedMatches.archived || []).find((m) => m.match_id === c.match_id);
+        const matchTag = c.match_id ? `<span class="badge badge-hist" style="font-size:10px;padding:1px 5px;">${esc(matchObj ? matchObj.name : c.match_id)}</span>` : "";
+
+        box.innerHTML = `
+          <div class="item-head">
+            <span class="item-title clamp-2" title="${esc(displayTitle)}">${c.pinned ? "📌 " : ""}${esc(displayTitle)}</span>
+            <span class="item-meta">${esc(c.size)}</span>
+          </div>
+          <div class="item-meta">${esc(c.modified)} · ${esc(c.status)} · <code>${esc(c.id.slice(0, 8))}</code> ${matchTag}</div>
+          ${c.note ? `<div class="item-meta" style="color:#b8c7da;">备注：${esc(c.note)}</div>` : ""}
+          <div class="item-actions">
+            <button class="btn sm primary" data-act="resume" title="在嵌入终端恢复此历史对话">▶ 恢复</button>
+            <button class="btn sm" data-act="edit" title="设置别名、备注、置顶或关联对局">🏷️ 备注</button>
+            <button class="btn sm" data-act="compact" title="压缩会话减小磁盘占用">📦 压缩</button>
+            <button class="btn sm danger" data-act="delete" title="删除此历史会话">🗑️</button>
+          </div>
+          <div class="inline-edit" style="display:none;"></div>
+        `;
+
+        box.querySelector('[data-act="resume"]').onclick = () => {
+          connectTerminal(true, c.id);
+          showToast(`正在恢复历史会话 ${c.id.slice(0, 8)}...`, 2400);
+        };
+        box.querySelector('[data-act="compact"]').onclick = async () => {
+          const r = await apiPost("/api/conversations/compact", { ids: [c.id] });
+          showToast(r.message, 2800);
+          loadConversations();
+        };
+        box.querySelector('[data-act="delete"]').onclick = async () => {
+          if (!(await uiConfirm(`确认永久删除 agy 会话「${displayTitle}」(${c.size})？`))) return;
+          const r = await apiPost("/api/conversations/clean", { ids: [c.id] });
+          showToast(r.message, 2600);
+          loadConversations();
+        };
+        box.querySelector('[data-act="edit"]').onclick = () => {
+          const ed = box.querySelector(".inline-edit");
+          if (ed.style.display !== "none") {
+            ed.style.display = "none";
+            return;
+          }
+          const matchOpts = [
+            '<option value="">不关联对局</option>',
+            `<option value="live"${c.match_id === "live" ? " selected" : ""}>实时对局 (live)</option>`,
+            ...(cachedMatches.archived || []).map(
+              (m) => `<option value="${esc(m.match_id)}"${c.match_id === m.match_id ? " selected" : ""}>${esc(m.name)}</option>`
+            ),
+          ].join("");
+          ed.innerHTML = `
+            <input type="text" data-f="alias" value="${esc(c.alias)}" placeholder="自定义会话名称..." />
+            <input type="text" data-f="note" value="${esc(c.note)}" placeholder="备注（如：斯基泰T62战局复盘）" />
+            <select data-f="match_id">${matchOpts}</select>
+            <label class="check-row" style="font-size:11px;"><span>置顶此会话</span><input type="checkbox" data-f="pinned"${c.pinned ? " checked" : ""} /></label>
+            <div class="row">
+              <button class="btn sm primary" data-save="1" style="flex:1;">保存</button>
+              <button class="btn sm" data-cancel="1">取消</button>
+            </div>
+          `;
+          ed.style.display = "flex";
+          ed.querySelector("[data-cancel]").onclick = () => (ed.style.display = "none");
+          ed.querySelector("[data-save]").onclick = async () => {
+            const payload = {
+              alias: ed.querySelector('[data-f="alias"]').value,
+              note: ed.querySelector('[data-f="note"]').value,
+              match_id: ed.querySelector('[data-f="match_id"]').value,
+              pinned: ed.querySelector('[data-f="pinned"]').checked,
+            };
+            const r = await apiPost(`/api/conversations/${encodeURIComponent(c.id)}/meta`, payload);
+            showToast(r.message);
+            loadConversations();
+          };
+        };
+
+        list.appendChild(box);
+      }
+    }
+
+    async function loadConversations() {
+      try {
+        const sort = $("convSortSel").value || "age";
+        const data = await apiGet(`/api/conversations?sort=${encodeURIComponent(sort)}`);
+        cachedConvs = data.conversations || [];
+        $("convCount").textContent = String(data.total_count || 0);
+        $("convTotalSize").textContent = data.total_size || "0 B";
+        renderConversations();
+      } catch (err) {
+        $("convList").innerHTML = `<div class="item-meta">加载失败: ${esc(err.message)}</div>`;
+      }
+    }
+
+    /* ---------------- Storage Management Tab ---------------- */
+    async function loadStorage() {
+      try {
+        const data = await apiGet("/api/storage");
+        $("dataDirInput").value = data.data_dir || "";
+        $("storageTotalLine").textContent = `本地 Advisor 数据总占用：${data.total_local_human}（不含游戏本体存档）`;
+
+        const buckets = data.buckets || {};
+        const clearable = new Set(["captures", "exports", "telemetry", "mcp_autosaves"]);
+        const order = ["matches", "captures", "exports", "telemetry", "mcp_autosaves", "agy_conversations"];
+        const list = $("storageBucketsList");
+        list.innerHTML = "";
+        for (const key of order) {
+          const b = buckets[key];
+          if (!b) continue;
+          const box = document.createElement("div");
+          box.className = "item-box";
+          box.innerHTML = `
+            <div class="item-head">
+              <span class="item-title">${esc(b.label)}</span>
+              <span class="item-meta">${b.count} 项 · ${esc(b.human)}</span>
+            </div>
+            <div class="row">
+              <span class="item-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;" title="${esc(b.path || "")}">${esc(b.path || "agy 内置存储")}</span>
+              ${clearable.has(key) ? `<button class="btn sm danger" data-clear="${key}">清理</button>` : ""}
+            </div>
+          `;
+          const clrBtn = box.querySelector("[data-clear]");
+          if (clrBtn) {
+            clrBtn.onclick = async () => {
+              if (!(await uiConfirm(`确定清理「${b.label}」中的 ${b.count} 项文件（${b.human}）？`))) return;
+              const r = await apiPost("/api/storage/clear", { bucket: key });
+              showToast(r.message, 2800);
+              loadStorage();
+            };
+          }
+          list.appendChild(box);
+        }
+      } catch (err) {
+        $("storageTotalLine").textContent = `存储统计加载失败: ${err.message}`;
+      }
+    }
+
+    /* ---------------- Terminal (xterm.js + ConPTY) ---------------- */
     function initTerminal() {
       term = new window.Terminal({
         cursorBlink: true,
@@ -577,7 +1121,6 @@
       term.loadAddon(fitAddon);
       term.open($("terminal"));
 
-      // Ergonomic copy/paste: Ctrl+C copies when text selected, else sends ^C; Ctrl+Shift+V pastes
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type !== "keydown") return true;
         if (ev.ctrlKey && ev.code === "KeyC" && term.hasSelection()) {
@@ -629,7 +1172,7 @@
       ws.send(JSON.stringify({ type: "input", data: text }));
     }
 
-    function connectTerminal(launchAgy) {
+    function connectTerminal(launchAgy, resumeId = null) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         term.clear();
         ws.send(JSON.stringify({
@@ -637,36 +1180,30 @@
           cols: term.cols || 100,
           rows: term.rows || 30,
           launch_agy: !!launchAgy,
+          resume_id: resumeId || null,
         }));
         term.focus();
         return;
       }
-
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const cols = term?.cols || 100;
       const rows = term?.rows || 30;
-      const url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}`;
+      let url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}`;
+      if (resumeId) url += `&resume_id=${encodeURIComponent(resumeId)}`;
       ws = new WebSocket(url);
 
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === "output" && msg.data) {
-            term.write(msg.data);
-          } else if (msg.type === "exit" && msg.message) {
-            term.write(msg.message);
-          }
+          if (msg.type === "output" && msg.data) term.write(msg.data);
+          else if (msg.type === "exit" && msg.message) term.write(msg.message);
         } catch (_) {}
       };
-      ws.onopen = () => {
-        scheduleFit();
-        term.focus();
-      };
-      ws.onclose = () => {
-        ws = null;
-      };
+      ws.onopen = () => { scheduleFit(); term.focus(); };
+      ws.onclose = () => { ws = null; };
     }
 
+    /* ---------------- Models & Live Status ---------------- */
     async function loadModels(refresh = false) {
       try {
         const data = await apiGet(`/api/models?refresh=${refresh ? "true" : "false"}`);
@@ -686,6 +1223,10 @@
     async function loadStatus() {
       try {
         const data = await apiGet("/api/status");
+        if (data.active_context) activeContext = data.active_context;
+        if (data.available_turns) activeTurns = data.available_turns;
+        renderContextControls();
+
         const s = data.sources || {};
         const items = [
           { name: "原生日志", st: s.logs },
@@ -696,15 +1237,9 @@
         ];
         $("sourcesList").innerHTML = items.map(({ name, st }) => {
           const cls = st?.online ? "on" : (st?.partial || st?.installed ? "warn" : "");
-          return `<div class="src-item"><span class="dot ${cls}"></span><div><span class="src-name">${name}</span>：<span class="src-detail">${st?.detail || "未知"}</span></div></div>`;
+          return `<div class="src-item"><span class="dot ${cls}"></span><div><span class="src-name">${name}</span>：<span class="src-detail">${esc(st?.detail || "未知")}</span></div></div>`;
         }).join("");
 
-        if (s.logs?.online && s.logs?.turn != null) {
-          const modeTxt = s.logs.lobby_mode ? ` · ${s.logs.lobby_mode}` : "";
-          $("turnBadge").textContent = `T${s.logs.turn}${modeTxt}`;
-        }
-
-        // Human player quick chips
         const chips = $("humanChips");
         chips.innerHTML = "";
         for (const h of data.humans || []) {
@@ -712,7 +1247,6 @@
           b.type = "button";
           b.className = "chip";
           b.textContent = h.label;
-          b.title = "点击填入并锁定此玩家视角";
           b.onclick = () => {
             $("localPlayerInput").value = h.hint;
             showToast(`已填入视角：${h.hint}（点击“保存并同步”生效）`, 2200);
@@ -720,16 +1254,20 @@
           chips.appendChild(b);
         }
 
-        // agy account & quota
         const agy = data.agy || {};
-        const usageHtml = (agy.usage || []).slice(0, 4).map((u) => `<div>• ${u}</div>`).join("");
-        $("agyAccountBox").innerHTML = `<div style="color:var(--text);font-weight:600;margin-bottom:2px;">agy: ${agy.account || "未知"}</div>${usageHtml}`;
+        const usageHtml = (agy.usage || []).slice(0, 4).map((u) => `<div>• ${esc(u)}</div>`).join("");
+        $("agyAccountBox").innerHTML = `<div style="color:var(--text);font-weight:600;margin-bottom:2px;">agy: ${esc(agy.account || "未知")}</div>${usageHtml}`;
       } catch (err) {
-        $("sourcesList").innerHTML = `<div class="src-detail">状态刷新失败: ${err.message}</div>`;
+        $("sourcesList").innerHTML = `<div class="src-detail">状态刷新失败: ${esc(err.message)}</div>`;
       }
     }
 
+    /* ---------------- Event Wiring ---------------- */
     function wireEvents() {
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.onclick = () => switchTab(b.dataset.tab);
+      });
+
       $("pinBtn").onclick = async () => {
         const next = !currentSettings.always_on_top;
         await savePartial({ always_on_top: next });
@@ -741,9 +1279,7 @@
         const pct = Number($("opacitySlider").value);
         $("opacityVal").textContent = `${pct}%`;
         clearTimeout(opTimer);
-        opTimer = setTimeout(() => {
-          savePartial({ opacity: pct / 100.0 });
-        }, 50);
+        opTimer = setTimeout(() => savePartial({ opacity: pct / 100.0 }), 50);
       };
 
       $("toggleSidebarBtn").onclick = async () => {
@@ -753,19 +1289,103 @@
       };
 
       $("launchAgyBtn").onclick = async () => {
-        await savePartial({
-          agy_model: $("modelSel").value,
-          agy_effort: $("effortSel").value,
-        });
-        connectTerminal(true);
-        showToast("正在终端内启动 agy...", 1600);
+        await savePartial({ agy_model: $("modelSel").value, agy_effort: $("effortSel").value });
+        connectTerminal(true, null);
+        showToast("正在启动新的 agy 会话...", 1600);
       };
 
       $("shellBtn").onclick = () => {
-        connectTerminal(false);
+        connectTerminal(false, null);
         showToast("已重启为 PowerShell 命令行", 1600);
       };
 
+      // Quick Match & Turn Time-Travel controls
+      $("quickMatchSel").onchange = () => {
+        setAdvisorContext({ match_id: $("quickMatchSel").value, reset_turn: true });
+      };
+
+      $("turnSlider").oninput = () => {
+        $("turnSliderLabel").textContent = `T${$("turnSlider").value} (时间轴)`;
+      };
+      $("turnSlider").onchange = () => {
+        const val = Number($("turnSlider").value);
+        const maxT = activeTurns.length ? activeTurns[activeTurns.length - 1] : val;
+        if (val >= maxT) setAdvisorContext({ reset_turn: true });
+        else setAdvisorContext({ target_turn: val });
+      };
+      $("turnLatestBtn").onclick = () => setAdvisorContext({ reset_turn: true });
+      $("turnPrevBtn").onclick = () => {
+        if (!activeTurns.length) return;
+        const cur = activeContext.target_turn ?? activeTurns[activeTurns.length - 1];
+        const prev = [...activeTurns].reverse().find((t) => t < cur);
+        if (prev != null) setAdvisorContext({ target_turn: prev });
+      };
+      $("turnNextBtn").onclick = () => {
+        if (!activeTurns.length) return;
+        const cur = activeContext.target_turn ?? activeTurns[activeTurns.length - 1];
+        const next = activeTurns.find((t) => t > cur);
+        const maxT = activeTurns[activeTurns.length - 1];
+        if (next == null || next >= maxT) setAdvisorContext({ reset_turn: true });
+        else setAdvisorContext({ target_turn: next });
+      };
+
+      // Quick Prompts
+      document.querySelectorAll(".quick-btn").forEach((btn) => {
+        btn.onclick = () => {
+          let prompt = btn.getAttribute("data-prompt") || "";
+          if (btn.getAttribute("data-prompt-kind") === "briefing") {
+            const tt = activeContext.target_turn;
+            const mid = activeContext.match_id;
+            const extra = [];
+            if (mid && mid !== "live") extra.push(`归档对局 ${mid}`);
+            if (tt) extra.push(`第 ${tt} 回合（时间轴）`);
+            prompt = extra.length
+              ? `调用 civ6 的 get_mp_advisor_briefing 分析【${extra.join(" · ")}】的局势，并给出 3 条最关键的策略建议。`
+              : "调用 civ6 的 get_mp_advisor_briefing 分析我当前回合局势，并给出 3 条最优先的操作建议。";
+          }
+          if (!prompt) return;
+          sendTerminalInput(prompt + "\r");
+          term?.focus();
+        };
+      });
+
+      // Matches tab actions
+      $("refreshMatchesBtn").onclick = () => loadMatches();
+      $("switchLiveBtn").onclick = () => setAdvisorContext({ match_id: "live", reset_turn: true });
+      $("archiveNowBtn").onclick = async () => {
+        $("archiveNowBtn").disabled = true;
+        try {
+          const r = await apiPost("/api/matches/archive", { name: $("archiveNameInput").value.trim() || null });
+          showToast(r.message, 3200);
+          if (r.ok) {
+            $("archiveNameInput").value = "";
+            await loadMatches();
+          }
+        } finally {
+          $("archiveNowBtn").disabled = false;
+        }
+      };
+
+      // Conversations tab actions
+      $("refreshConvsBtn").onclick = () => loadConversations();
+      $("convSortSel").onchange = () => loadConversations();
+      $("convSearchInput").oninput = () => renderConversations();
+      $("batchCleanConvsBtn").onclick = async () => {
+        const keep = Number($("keepRecentInput").value) || 10;
+        const older = ($("olderThanInput").value || "").trim() || "14d";
+        if (!(await uiConfirm(`确认清理早于 ${older} 的 agy 历史会话（至少保留最近 ${keep} 条）？`))) return;
+        const r = await apiPost("/api/conversations/clean", { older_than: older, keep_recent: keep });
+        showToast(r.message, 3200);
+        loadConversations();
+      };
+      $("deleteBackupsBtn").onclick = async () => {
+        if (!(await uiConfirm("确认删除所有 agy 会话压缩前的备份文件以释放空间？", false))) return;
+        const r = await apiPost("/api/conversations/compact", { delete_backups: true });
+        showToast(r.message, 2800);
+        loadConversations();
+      };
+
+      // Settings & Storage tab actions
       $("saveSyncBtn").onclick = async () => {
         $("saveSyncBtn").disabled = true;
         try {
@@ -789,41 +1409,40 @@
       $("fontSizeSlider").oninput = () => {
         const fs = Number($("fontSizeSlider").value);
         $("fontSizeVal").textContent = fs;
-        if (term) {
-          term.options.fontSize = fs;
-          scheduleFit();
-        }
+        if (term) { term.options.fontSize = fs; scheduleFit(); }
       };
-      $("fontSizeSlider").onchange = () => {
-        savePartial({ font_size: Number($("fontSizeSlider").value) });
-      };
-
-      $("autoLaunchChk").onchange = () => {
-        savePartial({ auto_launch_agy: $("autoLaunchChk").checked });
-      };
-
-      $("refreshModelsBtn").onclick = async () => {
-        showToast("正在刷新 agy 模型列表...", 1500);
-        await loadModels(true);
-      };
-
-      $("refreshStatusBtn").onclick = async () => {
-        await loadStatus();
-        showToast("数据源状态已刷新", 1400);
-      };
+      $("fontSizeSlider").onchange = () => savePartial({ font_size: Number($("fontSizeSlider").value) });
+      $("autoLaunchChk").onchange = () => savePartial({ auto_launch_agy: $("autoLaunchChk").checked });
+      $("refreshModelsBtn").onclick = () => { showToast("正在刷新模型...", 1400); loadModels(true); };
+      $("refreshStatusBtn").onclick = () => { loadStatus(); showToast("数据源状态已刷新", 1200); };
+      $("refreshStorageBtn").onclick = () => { loadStorage(); showToast("存储统计已刷新", 1200); };
 
       $("installModBtn").onclick = async () => {
         const res = await apiPost("/api/install-mod");
-        showToast(res.message, 3800);
-        await loadStatus();
+        showToast(res.message, 3600);
+        loadStatus();
       };
 
-      document.querySelectorAll(".quick-btn").forEach((btn) => {
-        btn.onclick = () => {
-          const prompt = btn.getAttribute("data-prompt") || "";
-          if (!prompt) return;
-          sendTerminalInput(prompt + "\r");
-          term?.focus();
+      $("exportBackupBtn").onclick = async () => {
+        const r = await apiPost("/api/storage/export");
+        showToast(r.message, 3800);
+        loadStorage();
+      };
+
+      $("migrateDataDirBtn").onclick = async () => {
+        const target = ($("dataDirInput").value || "").trim();
+        const r = await apiPost("/api/storage/data-dir", { data_dir: target, copy_existing: true, sync_mcp: true });
+        showToast(r.message, 3800);
+        if (r.ok) {
+          await loadStorage();
+          await loadMatches();
+        }
+      };
+
+      document.querySelectorAll("[data-open-folder]").forEach((btn) => {
+        btn.onclick = async () => {
+          const r = await apiPost("/api/storage/open", { target: btn.getAttribute("data-open-folder") });
+          showToast(r.message, 2000);
         };
       });
     }
@@ -831,11 +1450,17 @@
     async function boot() {
       const cfg = await apiGet("/api/config");
       applySettingsToUI(cfg.settings);
+      if (cfg.active_context) activeContext = cfg.active_context;
       initTerminal();
       wireEvents();
-      connectTerminal(!!cfg.settings.auto_launch_agy);
+      connectTerminal(!!cfg.settings.auto_launch_agy, null);
       loadModels(false);
+      await loadMatches();
       loadStatus();
+      const initTab = new URLSearchParams(location.search).get("tab");
+      if (initTab && ["advisor", "matches", "sessions", "settings"].includes(initTab)) {
+        switchTab(initTab);
+      }
     }
 
     boot().catch((e) => {

@@ -48,6 +48,7 @@ class GuiSettings:
     agy_effort: str = ""
     auto_launch_agy: bool = True
     working_dir: str = ""
+    data_dir: str = ""
 
     def __post_init__(self) -> None:
         self.opacity = max(0.40, min(1.0, float(self.opacity)))
@@ -67,6 +68,7 @@ class GuiSettings:
         self.local_player = (self.local_player or "").strip()
         self.agy_model = (self.agy_model or "").strip()
         self.mcp_server_name = (self.mcp_server_name or "civ6").strip() or "civ6"
+        self.data_dir = (self.data_dir or "").strip()
         if not self.working_dir or not Path(self.working_dir).exists():
             self.working_dir = _default_repo_dir()
 
@@ -176,6 +178,8 @@ def build_agy_mcp_add_args(settings: GuiSettings, agy_bin: str | None = None) ->
         cmd.extend(["--env", f"CIV_MCP_LOG_SCOPE={settings.log_scope}"])
     if settings.local_player:
         cmd.extend(["--env", f"CIV_MCP_LOCAL_PLAYER={settings.local_player}"])
+    if settings.data_dir:
+        cmd.extend(["--env", f"CIV_MCP_DATA_DIR={settings.data_dir}"])
     cmd.extend(
         [
             settings.mcp_server_name,

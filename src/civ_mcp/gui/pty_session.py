@@ -19,8 +19,14 @@ from civ_mcp.gui.config import GuiSettings, build_augmented_env, find_agy_execut
 log = logging.getLogger(__name__)
 
 
-def build_shell_argv(settings: GuiSettings, *, launch_agy: bool = False) -> list[str]:
+def build_shell_argv(
+    settings: GuiSettings,
+    *,
+    launch_agy: bool = False,
+    resume_id: str | None = None,
+) -> list[str]:
     """Build the command argv for the embedded PTY session."""
+    should_launch = launch_agy or bool(resume_id)
     if sys.platform == "win32":
         init_utf8 = (
             "chcp 65001 > $null; "
@@ -28,8 +34,8 @@ def build_shell_argv(settings: GuiSettings, *, launch_agy: bool = False) -> list
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             "$OutputEncoding = [System.Text.Encoding]::UTF8"
         )
-        if launch_agy:
-            agy_cmd = build_agy_launch_command(settings)
+        if should_launch:
+            agy_cmd = build_agy_launch_command(settings, resume_id=resume_id)
             return [
                 "powershell.exe",
                 "-NoLogo",
@@ -46,16 +52,22 @@ def build_shell_argv(settings: GuiSettings, *, launch_agy: bool = False) -> list
         ]
 
     shell = os.environ.get("SHELL", "/bin/bash")
-    if launch_agy:
-        agy_cmd = build_agy_launch_command(settings)
+    if should_launch:
+        agy_cmd = build_agy_launch_command(settings, resume_id=resume_id)
         return [shell, "-i", "-c", f"{agy_cmd}; exec {shlex.quote(shell)} -i"]
     return [shell, "-i"]
 
 
-def build_agy_launch_command(settings: GuiSettings) -> str:
-    """Construct the shell invocation for ``agy`` honoring model/effort settings."""
+def build_agy_launch_command(
+    settings: GuiSettings,
+    *,
+    resume_id: str | None = None,
+) -> str:
+    """Construct the shell invocation for ``agy`` honoring model/effort/resume settings."""
     if sys.platform == "win32":
         parts = ["agy"]
+        if resume_id:
+            parts.extend(["--resume", f"'{resume_id}'"])
         if settings.agy_model:
             parts.extend(["--model", f"'{settings.agy_model}'"])
         if settings.agy_effort:
@@ -63,6 +75,8 @@ def build_agy_launch_command(settings: GuiSettings) -> str:
         return " ".join(parts)
 
     parts = [shlex.quote(find_agy_executable() or "agy")]
+    if resume_id:
+        parts.extend(["--resume", shlex.quote(resume_id)])
     if settings.agy_model:
         parts.extend(["--model", shlex.quote(settings.agy_model)])
     if settings.agy_effort:
@@ -80,18 +94,24 @@ class PtySession:
         rows: int = 30,
         cols: int = 100,
         launch_agy: bool = False,
+        resume_id: str | None = None,
     ) -> None:
         self.settings = settings
         self.rows = max(5, rows)
         self.cols = max(20, cols)
         self.launch_agy = launch_agy
+        self.resume_id = resume_id
         self._proc: Any = None
         self._posix_fd: int | None = None
         self._posix_pid: int | None = None
         self._closed = False
 
     def start(self) -> None:
-        argv = build_shell_argv(self.settings, launch_agy=self.launch_agy)
+        argv = build_shell_argv(
+            self.settings,
+            launch_agy=self.launch_agy,
+            resume_id=self.resume_id,
+        )
         cwd = self.settings.working_dir
         if not cwd or not Path(cwd).exists():
             cwd = str(Path.cwd())

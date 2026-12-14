@@ -243,6 +243,8 @@ class LogTelemetrySnapshot:
     great_people: list[GreatPersonEvent]
     governors: list[GovernorEvent]
     world_congress: list[WorldCongressEvent]
+    available_turns: tuple[int, ...] = ()
+    as_of_turn: int | None = None
 
 
 def _safe_int(val: str, default: int = 0) -> int:
@@ -873,8 +875,14 @@ def read_log_telemetry(
     observer_player_id: int | None = None,
     tuner_player_id: int | None = None,
     save_header_civ: str | None = None,
+    as_of_turn: int | None = None,
 ) -> LogTelemetrySnapshot:
-    """Read and correlate all native Civ 6 turn logs into a single snapshot."""
+    """Read and correlate all native Civ 6 turn logs into a single snapshot.
+
+    When ``as_of_turn`` is provided (e.g. ``as_of_turn=35``), every table—
+    including fair-play met-civilization discovery—is filtered to ``turn <= as_of_turn``
+    for spoiler-free turn time-travel.
+    """
     ldir = logs_dir or get_logs_dir()
     if not ldir.exists():
         return LogTelemetrySnapshot(
@@ -901,12 +909,21 @@ def read_log_telemetry(
             great_people=[],
             governors=[],
             world_congress=[],
+            available_turns=(),
+            as_of_turn=as_of_turn,
         )
 
     lobby = parse_lobby_context(ldir)
     stats_by_turn, stats_order = read_player_stats(ldir)
     scores_by_turn, scores_order = read_player_scores(ldir)
     players, civ_to_pid = reconstruct_players(lobby, stats_order, scores_order)
+    all_turns = tuple(sorted(set(stats_by_turn) | set(scores_by_turn)))
+
+    # Time-travel cutoff: filter every turn-stamped table to turn <= as_of_turn
+    cutoff = as_of_turn if (as_of_turn is not None and as_of_turn >= 1) else None
+    if cutoff is not None:
+        stats_by_turn = {t: v for t, v in stats_by_turn.items() if t <= cutoff}
+        scores_by_turn = {t: v for t, v in scores_by_turn.items() if t <= cutoff}
 
     local_player, ambiguous = resolve_local_player(
         players,
@@ -924,6 +941,26 @@ def read_log_telemetry(
                 team_allies.add(pid)
 
     diplomacy_events = read_diplomacy_summary(ldir)
+    deals = read_diplomacy_deals(ldir)
+    combats = read_combat_log(ldir)
+    city_builds = read_city_builds(ldir)
+    trade_routes = read_trade_routes(ldir)
+    boosts = read_boosts(ldir)
+    great_people = read_great_people(ldir)
+    governors = read_governors(ldir)
+    world_congress = read_world_congress(ldir)
+
+    if cutoff is not None:
+        diplomacy_events = [e for e in diplomacy_events if e.turn <= cutoff]
+        deals = [d for d in deals if d.turn <= cutoff]
+        combats = [c for c in combats if c.turn <= cutoff]
+        city_builds = [b for b in city_builds if b.turn <= cutoff]
+        trade_routes = [r for r in trade_routes if r.turn <= cutoff]
+        boosts = [b for b in boosts if b.turn <= cutoff]
+        great_people = [g for g in great_people if g.turn <= cutoff]
+        governors = [g for g in governors if g.turn <= cutoff]
+        world_congress = [w for w in world_congress if w.turn <= cutoff]
+
     met_ids = compute_met_players(
         diplomacy_events,
         local_player.player_id if local_player else None,
@@ -960,14 +997,16 @@ def read_log_telemetry(
         stats_by_turn=stats_by_turn,
         scores_by_turn=scores_by_turn,
         diplomacy_events=diplomacy_events,
-        deals=read_diplomacy_deals(ldir),
-        combats=read_combat_log(ldir),
-        city_builds=read_city_builds(ldir),
-        trade_routes=read_trade_routes(ldir),
-        boosts=read_boosts(ldir),
-        great_people=read_great_people(ldir),
-        governors=read_governors(ldir),
-        world_congress=read_world_congress(ldir),
+        deals=deals,
+        combats=combats,
+        city_builds=city_builds,
+        trade_routes=trade_routes,
+        boosts=boosts,
+        great_people=great_people,
+        governors=governors,
+        world_congress=world_congress,
+        available_turns=all_turns,
+        as_of_turn=cutoff,
     )
 
 
@@ -1121,6 +1160,9 @@ def format_log_telemetry(
     category: str = "stats",
     *,
     logs_dir: Path | None = None,
+    match_id: str | None = None,
+    turn: int | None = None,
+    data_dir: Path | None = None,
     player: str | None = None,
     scope: str | None = None,
     recent_turns: int = 5,
@@ -1130,25 +1172,38 @@ def format_log_telemetry(
     known_cities: set[str] | None = None,
 ) -> str:
     """Format a specific category of native Civ 6 log telemetry with fair-play scoping."""
+    from civ_mcp.sources.matches import resolve_effective_context
+
+    eff_logs, eff_match, eff_turn = resolve_effective_context(
+        logs_dir=logs_dir, match_id=match_id, turn=turn, data_dir=data_dir
+    )
     sc = _normalize_scope(scope)
     snap = read_log_telemetry(
-        logs_dir=logs_dir,
+        logs_dir=eff_logs,
         player_hint=player,
         observer_player_id=observer_player_id,
         tuner_player_id=tuner_player_id,
         save_header_civ=save_header_civ,
+        as_of_turn=eff_turn,
     )
     if not snap.available or snap.latest_turn is None:
         return f"No Civ 6 turn logs available at {snap.logs_dir}."
 
     cat = category.strip().lower()
-    turn = snap.latest_turn
+    cur_turn = snap.latest_turn
     local = snap.local_player
     local_pid = local.player_id if local else None
+    match_tag = f" | Match: {eff_match}" if eff_match != "live" else ""
+    tt_tag = (
+        f" (as of T{eff_turn}; available T{snap.available_turns[0]}..T{snap.available_turns[-1]})"
+        if (eff_turn is not None and snap.available_turns)
+        else ""
+    )
     header = (
-        f"Civ 6 Native Log Telemetry | Category: {cat} | Turn {turn} | "
+        f"Civ 6 Native Log Telemetry | Category: {cat} | Turn {cur_turn}{tt_tag}{match_tag} | "
         f"Scope: {sc.upper()} | Focus: {local.label if local else 'Unknown'}"
     )
+    turn = cur_turn
     if snap.local_player_ambiguous and len(snap.human_players) > 1:
         human_opts = ", ".join(p.label for p in snap.human_players)
         header += (
