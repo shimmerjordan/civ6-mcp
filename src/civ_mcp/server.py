@@ -3589,10 +3589,52 @@ def build_streamable_http_app(
 
     app.routes.append(Route("/health", endpoint=_health, methods=["GET"]))
     if oauth_provider is not None:
+        from starlette.middleware.cors import CORSMiddleware
+
         app.routes.extend(oauth_provider.create_login_routes())
+
+        # Also expose RFC 9728 root alias `/.well-known/oauth-protected-resource`
+        # alongside `/.well-known/oauth-protected-resource/mcp` for clients that
+        # probe the root metadata path directly.
+        async def _prm_root(_request: Any) -> JSONResponse:
+            return JSONResponse(
+                {
+                    "resource": f"{issuer}/mcp",
+                    "authorization_servers": [f"{issuer}/"],
+                    "scopes_supported": ["civ6:read"],
+                    "bearer_methods_supported": ["header"],
+                }
+            )
+
+        app.routes.append(
+            Route(
+                "/.well-known/oauth-protected-resource",
+                endpoint=_prm_root,
+                methods=["GET", "OPTIONS"],
+            )
+        )
         app.add_middleware(
             BasicAuthToPostFormMiddleware,
             static_client_id=oauth_provider.static_client_id,
+        )
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(transport_sec.allowed_origins or []),
+            allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$|^https://(gemini|aistudio)\.google\.com$",
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+            allow_headers=["*"],
+            expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version", "WWW-Authenticate"],
+        )
+    else:
+        from starlette.middleware.cors import CORSMiddleware
+
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(transport_sec.allowed_origins or []),
+            allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$|^https://(gemini|aistudio)\.google\.com$",
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+            allow_headers=["*"],
+            expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
         )
 
     return app, oauth_provider, http_mcp

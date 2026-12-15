@@ -227,12 +227,31 @@ class TestOAuthAndStreamableHttp:
             assert set(h_data["tools"]) == COMPACT_ADVISOR_TOOL_NAMES
             assert h_data["oauth_enabled"] is True
 
-            # 2. OAuth metadata discovery works
+            # 2. OAuth metadata discovery works (both RFC 8414 & RFC 9728 root + /mcp)
             meta = client.get("/.well-known/oauth-authorization-server", headers=headers_host)
             assert meta.status_code == 200
             meta_j = meta.json()
             assert meta_j["issuer"].rstrip("/") == "https://civ6-demo.tail1234.ts.net"
             assert meta_j["registration_endpoint"].endswith("/register")
+
+            prm_mcp = client.get("/.well-known/oauth-protected-resource/mcp", headers=headers_host)
+            assert prm_mcp.status_code == 200
+            prm_root = client.get("/.well-known/oauth-protected-resource", headers=headers_host)
+            assert prm_root.status_code == 200
+            assert prm_root.json()["resource"].endswith("/mcp")
+
+            # 2b. CORS preflight from gemini.google.com succeeds (no 403 Invalid Origin!)
+            opt = client.options(
+                "/mcp",
+                headers={
+                    **headers_host,
+                    "Origin": "https://gemini.google.com",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization, content-type",
+                },
+            )
+            assert opt.status_code == 200
+            assert opt.headers.get("access-control-allow-origin") == "https://gemini.google.com"
 
             # 3. Unauthenticated POST /mcp MUST be rejected with 401
             unauth = client.post(

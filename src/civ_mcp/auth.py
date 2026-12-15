@@ -68,6 +68,7 @@ DEFAULT_GOOGLE_REDIRECT_HOSTS: frozenset[str] = frozenset(
     {
         "oauth-redirect.googleusercontent.com",
         "gemini.google.com",
+        "vertexaisearch.cloud.google.com",
     }
 )
 LOCALHOST_REDIRECT_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
@@ -217,7 +218,11 @@ def ensure_local_tls_cert(
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             exp = datetime.fromisoformat(meta.get("expires_at", ""))
             existing_ips = set(meta.get("san_ips", []))
-            if set(san_ips_sorted).issubset(existing_ips) and exp > now + timedelta(days=30):
+            if (
+                meta.get("cert_version") == 2
+                and set(san_ips_sorted).issubset(existing_ips)
+                and exp > now + timedelta(days=30)
+            ):
                 return cert_path, key_path
         except Exception:
             pass
@@ -243,7 +248,21 @@ def ensure_local_tls_cert(
         .not_valid_before(now - timedelta(minutes=5))
         .not_valid_after(expires_at)
         .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
         .add_extension(
             x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
             critical=False,
@@ -263,6 +282,7 @@ def ensure_local_tls_cert(
     meta_path.write_text(
         json.dumps(
             {
+                "cert_version": 2,
                 "san_ips": san_ips_sorted,
                 "created_at": now.isoformat(),
                 "expires_at": expires_at.isoformat(),
@@ -813,6 +833,8 @@ def build_transport_security(
         "https://127.0.0.1:*",
         "https://localhost",
         "https://localhost:*",
+        "https://gemini.google.com",
+        "https://aistudio.google.com",
     ]
 
     def _allow_host(h: str) -> None:
