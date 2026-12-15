@@ -11,8 +11,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from civ_mcp.gui import config as gui_cfg
-from civ_mcp.gui.pty_session import PtySession, build_agy_launch_command, build_shell_argv
+from civ_mcp.gui import storage as gui_storage
+from civ_mcp.gui.pty_session import (
+    PtySession,
+    build_agy_launch_command,
+    build_cli_launch_command,
+    build_gemini_launch_command,
+    build_shell_argv,
+)
 from civ_mcp.gui.server import GuiBackendState, WindowBridge, create_gui_app
+from civ_mcp.sources.gemini_delegate import build_gemini_headless_cmd
 
 
 class FakeWindowBridge(WindowBridge):
@@ -33,12 +41,14 @@ class FakePtySession:
         rows: int = 30,
         cols: int = 100,
         launch_agy: bool = False,
+        cli_provider: str | None = None,
         resume_id: str | None = None,
     ):
         self.settings = settings
         self.rows = rows
         self.cols = cols
         self.launch_agy = launch_agy
+        self.cli_provider = cli_provider or getattr(settings, "cli_provider", "agy")
         self.resume_id = resume_id
         self.written: list[str] = []
         self.resizes: list[tuple[int, int]] = []
@@ -49,7 +59,8 @@ class FakePtySession:
     def start(self) -> None:
         self._alive = True
         rid_s = f" resume={self.resume_id}" if self.resume_id else ""
-        self._out.put(f"READY launch_agy={self.launch_agy}{rid_s} {self.cols}x{self.rows}\r\n")
+        prov_s = f" prov={self.cli_provider}" if self.cli_provider != "agy" else ""
+        self._out.put(f"READY launch_agy={self.launch_agy}{prov_s}{rid_s} {self.cols}x{self.rows}\r\n")
 
     def is_alive(self) -> bool:
         return self._alive and not self.closed
@@ -157,6 +168,52 @@ class TestGuiConfig:
         assert "--dangerously-skip-permissions" not in cmd_def
         assert "--mode" not in cmd_def
 
+    def test_gemini_cli_launch_mcp_sync_sessions_and_delegation(self):
+        # 1. Gemini CLI launch command (Turbo -> --yolo --skip-trust, separate gemini_model)
+        s_gem = gui_cfg.GuiSettings(
+            cli_provider="gemini",
+            agy_mode="turbo",
+            gemini_model="gemini-2.5-pro",
+            local_player="scythia",
+        )
+        cmd_gem = build_gemini_launch_command(s_gem, resume_id="latest")
+        assert "gemini" in cmd_gem
+        assert "--yolo" in cmd_gem
+        assert "--skip-trust" in cmd_gem
+        assert "--model" in cmd_gem and "gemini-2.5-pro" in cmd_gem
+        assert "--resume" in cmd_gem and "latest" in cmd_gem
+        assert build_cli_launch_command(s_gem) == build_gemini_launch_command(s_gem)
+
+        # Non-turbo Gemini mode uses --approval-mode auto_edit
+        s_auto = gui_cfg.GuiSettings(cli_provider="gemini", agy_mode="auto")
+        cmd_auto = build_gemini_launch_command(s_auto)
+        assert "--yolo" not in cmd_auto
+        assert "--approval-mode" in cmd_auto and "auto_edit" in cmd_auto
+
+        # 2. Gemini MCP add command includes -s user --trust --no-sync
+        mcp_cmd = gui_cfg.build_gemini_mcp_add_args(s_gem, gemini_bin="gemini.cmd")
+        assert mcp_cmd[:5] == ["gemini.cmd", "mcp", "add", "-s", "user"]
+        assert "--trust" in mcp_cmd
+        assert "CIV_MCP_READ_ONLY=1" in mcp_cmd
+        assert "--no-sync" in mcp_cmd
+
+        # 3. Gemini session parser
+        sample = (
+            "Available sessions for this project (2):\n"
+            "  1. Scythia T86 build review (2 hours ago) [a1b2c3d4-1111-2222-3333-444455556666]\n"
+            "  2. Endgame war plan (1 day ago) [b2c3d4e5-1111-2222-3333-444455556666]\n"
+        )
+        parsed = gui_storage.parse_gemini_sessions_output(sample)
+        assert parsed["total_count"] == 2
+        assert parsed["conversations"][0]["resume_arg"] == "1"
+        assert parsed["conversations"][0]["provider"] == "gemini"
+
+        # 4. Headless delegation command
+        h_cmd = build_gemini_headless_cmd("Analyze T86", gemini_bin="gemini.cmd", model="gemini-3.5-flash")
+        assert h_cmd[0] == "gemini.cmd" and "-p" in h_cmd and "Analyze T86" in h_cmd
+        assert "--model" in h_cmd and "gemini-3.5-flash" in h_cmd
+        assert "__none__" in h_cmd
+
     def test_install_observer_mod_copies_files(self, tmp_path):
         repo_root = Path(__file__).resolve().parents[1]
         mods_dir = tmp_path / "Mods"
@@ -236,6 +293,12 @@ class TestGuiServerAndWebSocket:
             msg2 = ws.receive_json()
             assert "READY launch_agy=True 110x35" in msg2["data"]
             assert created[0].closed is True
+
+            # Restart switching provider to 'gemini' passes cli_provider='gemini'
+            ws.send_json({"type": "restart", "cols": 110, "rows": 35, "launch_agy": True, "provider": "gemini"})
+            msg3 = ws.receive_json()
+            assert "prov=gemini" in msg3["data"]
+            assert created[-1].cli_provider == "gemini"
 
         assert created[-1].closed is True
 

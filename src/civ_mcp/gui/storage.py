@@ -18,6 +18,7 @@ from civ_mcp.gui.config import (
     _win_no_window_kwargs,
     build_augmented_env,
     find_agy_executable,
+    find_gemini_executable,
 )
 from civ_mcp.sources.paths import (
     DEFAULT_DATA_DIR,
@@ -39,7 +40,10 @@ _CONV_SUMMARY_RE = re.compile(
     r"Saved conversations:\s*(?P<count>\d+)\s*\(total\s*(?P<total>[^)]+)\)",
     re.IGNORECASE,
 )
-_SAFE_CONV_ID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+_SAFE_CONV_ID_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")
+_GEMINI_SESSION_RE = re.compile(
+    r"^\s*(?P<idx>\d+)\.\s+(?P<title>.+?)\s+\((?P<time>[^)]+)\)\s+\[(?P<sid>[0-9a-fA-F-]+)\]\s*$"
+)
 
 
 def _session_meta_path(data_dir: Path | None = None) -> Path:
@@ -290,6 +294,141 @@ def clean_agy_conversations(
             p.write_text(json.dumps(meta_map, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return True, out or "已删除所选历史会话"
+
+
+def parse_gemini_sessions_output(
+    stdout: str,
+    meta_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Parse ``gemini --list-sessions`` output into unified conversation records."""
+    meta = meta_map or {}
+    items: list[dict[str, Any]] = []
+    for raw_line in stdout.splitlines():
+        m = _GEMINI_SESSION_RE.match(raw_line)
+        if not m:
+            continue
+        idx = m.group("idx").strip()
+        sid = m.group("sid").strip()
+        meta_entry = meta.get(sid) or meta.get(idx) or {}
+        items.append(
+            {
+                "id": sid,
+                "resume_arg": idx,
+                "provider": "gemini",
+                "size": "Gemini",
+                "modified": m.group("time").strip(),
+                "status": f"#{idx}",
+                "title": m.group("title").strip() or "(untitled)",
+                "alias": str(meta_entry.get("alias", "") or ""),
+                "note": str(meta_entry.get("note", "") or ""),
+                "match_id": str(meta_entry.get("match_id", "") or ""),
+                "pinned": bool(meta_entry.get("pinned", False)),
+            }
+        )
+    items.sort(key=lambda x: (0 if x["pinned"] else 1))
+    return {
+        "provider": "gemini",
+        "total_count": len(items),
+        "total_size": "独立额度",
+        "conversations": items,
+    }
+
+
+def list_gemini_sessions(
+    *,
+    working_dir: str | Path | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """List saved Gemini CLI sessions for the current workspace."""
+    gemini = find_gemini_executable()
+    if not gemini:
+        return {
+            "provider": "gemini",
+            "installed": False,
+            "total_count": 0,
+            "total_size": "0 B",
+            "conversations": [],
+            "error": "未检测到 Gemini CLI（可执行 npm install -g @google/gemini-cli）",
+        }
+    cwd = str(working_dir) if working_dir and Path(working_dir).exists() else None
+    try:
+        proc = subprocess.run(
+            [gemini, "--list-sessions", "--skip-trust"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            env=build_augmented_env(),
+            **_win_no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "provider": "gemini",
+            "installed": True,
+            "total_count": 0,
+            "total_size": "0 B",
+            "conversations": [],
+            "error": str(exc),
+        }
+
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    if proc.returncode != 0:
+        if "Please set an Auth method" in combined or proc.returncode == 41:
+            return {
+                "provider": "gemini",
+                "installed": True,
+                "total_count": 0,
+                "total_size": "待登录",
+                "conversations": [],
+                "error": "Gemini CLI 尚未登录 Google 账号。点击顶部「✨ Gemini」并在终端完成一次 Google 登录即可。",
+            }
+        return {
+            "provider": "gemini",
+            "installed": True,
+            "total_count": 0,
+            "total_size": "0 B",
+            "conversations": [],
+            "error": combined[:300] or f"exit {proc.returncode}",
+        }
+
+    parsed = parse_gemini_sessions_output(proc.stdout or "", load_session_meta(data_dir))
+    parsed["installed"] = True
+    return parsed
+
+
+def delete_gemini_session(
+    index_str: str,
+    *,
+    working_dir: str | Path | None = None,
+) -> tuple[bool, str]:
+    """Delete a Gemini CLI session by its numeric index."""
+    idx = (index_str or "").strip()
+    if not idx.isdigit():
+        return False, f"非法 Gemini 会话索引: {index_str}"
+    gemini = find_gemini_executable()
+    if not gemini:
+        return False, "未找到 Gemini CLI"
+    cwd = str(working_dir) if working_dir and Path(working_dir).exists() else None
+    try:
+        proc = subprocess.run(
+            [gemini, "--delete-session", idx, "--skip-trust"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            env=build_augmented_env(),
+            **_win_no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"删除 Gemini 会话失败: {exc}"
+    out = (proc.stdout or proc.stderr or "").strip()
+    if proc.returncode != 0:
+        return False, out or f"gemini --delete-session 失败 (code {proc.returncode})"
+    return True, out or f"已删除 Gemini 会话 #{idx}"
 
 
 # ---------------------------------------------------------------------------

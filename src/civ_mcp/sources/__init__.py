@@ -16,6 +16,11 @@ from civ_mcp.sources.advisor import (
     format_sources_status,
     probe_all_sources,
 )
+from civ_mcp.sources.gemini_delegate import (
+    build_gemini_headless_cmd,
+    delegate_analysis_to_gemini_cli,
+    find_gemini_cli,
+)
 from civ_mcp.sources.logs import format_log_telemetry
 from civ_mcp.sources.matches import (
     ActiveAdvisorContext,
@@ -48,8 +53,11 @@ __all__ = [
     "VALID_REGIONS",
     "archive_current_match",
     "build_advisor_briefing",
+    "build_gemini_headless_cmd",
     "capture_game_screen_sync",
+    "delegate_analysis_to_gemini_cli",
     "delete_archived_match",
+    "find_gemini_cli",
     "format_log_telemetry",
     "format_matches_and_turns",
     "format_observer_snapshot",

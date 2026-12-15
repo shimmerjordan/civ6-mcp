@@ -19,7 +19,7 @@ Playing a **multiplayer game with friends** (even as a client where FireTuner ma
 
 ## Capabilities
 
-85 tools covering the full gameplay loop (including 9 multi-source read-only advisor, deep `.Civ6Save` inspection & match/turn context tools):
+86 tools covering the full gameplay loop (including 10 multi-source read-only advisor, deep `.Civ6Save` inspection, Gemini CLI quota offloading & match/turn context tools):
 
 - **Units** — list, move, attack, fortify, found cities, build improvements, promote, upgrade
 - **Cities** — inspect, set production, purchase units/buildings with gold, manage focus

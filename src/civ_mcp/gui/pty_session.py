@@ -14,7 +14,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from civ_mcp.gui.config import GuiSettings, build_augmented_env, find_agy_executable
+from civ_mcp.gui.config import (
+    GuiSettings,
+    build_augmented_env,
+    find_agy_executable,
+    find_gemini_executable,
+)
 
 log = logging.getLogger(__name__)
 
@@ -23,10 +28,12 @@ def build_shell_argv(
     settings: GuiSettings,
     *,
     launch_agy: bool = False,
+    cli_provider: str | None = None,
     resume_id: str | None = None,
 ) -> list[str]:
-    """Build the command argv for the embedded PTY session."""
+    """Build the command argv for the embedded PTY session (supports ``agy`` and ``gemini``)."""
     should_launch = launch_agy or bool(resume_id)
+    provider = (cli_provider or getattr(settings, "cli_provider", "agy") or "agy").strip().lower()
     if sys.platform == "win32":
         init_utf8 = (
             "chcp 65001 > $null; "
@@ -35,13 +42,15 @@ def build_shell_argv(
             "$OutputEncoding = [System.Text.Encoding]::UTF8"
         )
         if should_launch:
-            agy_cmd = build_agy_launch_command(settings, resume_id=resume_id)
+            cli_cmd = build_cli_launch_command(
+                settings, provider=provider, resume_id=resume_id
+            )
             return [
                 "powershell.exe",
                 "-NoLogo",
                 "-NoExit",
                 "-Command",
-                f"{init_utf8}; {agy_cmd}",
+                f"{init_utf8}; {cli_cmd}",
             ]
         return [
             "powershell.exe",
@@ -53,8 +62,10 @@ def build_shell_argv(
 
     shell = os.environ.get("SHELL", "/bin/bash")
     if should_launch:
-        agy_cmd = build_agy_launch_command(settings, resume_id=resume_id)
-        return [shell, "-i", "-c", f"{agy_cmd}; exec {shlex.quote(shell)} -i"]
+        cli_cmd = build_cli_launch_command(
+            settings, provider=provider, resume_id=resume_id
+        )
+        return [shell, "-i", "-c", f"{cli_cmd}; exec {shlex.quote(shell)} -i"]
     return [shell, "-i"]
 
 
@@ -93,6 +104,55 @@ def build_agy_launch_command(
     return " ".join(parts)
 
 
+def build_gemini_launch_command(
+    settings: GuiSettings,
+    *,
+    resume_id: str | None = None,
+) -> str:
+    """Construct the shell invocation for official Gemini CLI (independent OAuth quota)."""
+    mode = getattr(settings, "agy_mode", "turbo")
+    g_model = getattr(settings, "gemini_model", "") or ""
+    if sys.platform == "win32":
+        parts = ["gemini", "--skip-trust"]
+        if mode == "turbo":
+            parts.append("--yolo")
+        elif mode in ("auto", "accept-edits"):
+            parts.extend(["--approval-mode", "'auto_edit'"])
+        elif mode == "plan":
+            parts.extend(["--approval-mode", "'plan'"])
+        if resume_id:
+            parts.extend(["--resume", f"'{resume_id}'"])
+        if g_model:
+            parts.extend(["--model", f"'{g_model}'"])
+        return " ".join(parts)
+
+    parts = [shlex.quote(find_gemini_executable() or "gemini"), "--skip-trust"]
+    if mode == "turbo":
+        parts.append("--yolo")
+    elif mode in ("auto", "accept-edits"):
+        parts.extend(["--approval-mode", "auto_edit"])
+    elif mode == "plan":
+        parts.extend(["--approval-mode", "plan"])
+    if resume_id:
+        parts.extend(["--resume", shlex.quote(resume_id)])
+    if g_model:
+        parts.extend(["--model", shlex.quote(g_model)])
+    return " ".join(parts)
+
+
+def build_cli_launch_command(
+    settings: GuiSettings,
+    *,
+    provider: str | None = None,
+    resume_id: str | None = None,
+) -> str:
+    """Dispatch CLI command builder to ``agy`` or ``gemini`` based on active provider."""
+    eff = (provider or getattr(settings, "cli_provider", "agy") or "agy").strip().lower()
+    if eff == "gemini":
+        return build_gemini_launch_command(settings, resume_id=resume_id)
+    return build_agy_launch_command(settings, resume_id=resume_id)
+
+
 class PtySession:
     """Wraps a real ConPTY (Windows) or POSIX PTY child process."""
 
@@ -103,12 +163,14 @@ class PtySession:
         rows: int = 30,
         cols: int = 100,
         launch_agy: bool = False,
+        cli_provider: str | None = None,
         resume_id: str | None = None,
     ) -> None:
         self.settings = settings
         self.rows = max(5, rows)
         self.cols = max(20, cols)
         self.launch_agy = launch_agy
+        self.cli_provider = (cli_provider or getattr(settings, "cli_provider", "agy") or "agy").strip().lower()
         self.resume_id = resume_id
         self._proc: Any = None
         self._posix_fd: int | None = None
@@ -119,6 +181,7 @@ class PtySession:
         argv = build_shell_argv(
             self.settings,
             launch_agy=self.launch_agy,
+            cli_provider=self.cli_provider,
             resume_id=self.resume_id,
         )
         cwd = self.settings.working_dir

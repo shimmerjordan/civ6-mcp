@@ -18,19 +18,23 @@ from civ_mcp.gui.config import (
     GuiSettings,
     fetch_agy_account_summary,
     fetch_agy_models,
+    fetch_gemini_account_summary,
+    fetch_gemini_models,
     install_observer_mod,
     load_settings,
     save_settings,
-    sync_agy_mcp_config,
+    sync_all_mcp_configs,
 )
-from civ_mcp.gui.pty_session import PtySession, build_agy_launch_command
+from civ_mcp.gui.pty_session import PtySession, build_cli_launch_command
 from civ_mcp.gui.storage import (
     clean_agy_conversations,
     clear_storage_bucket,
     compact_agy_conversations,
+    delete_gemini_session,
     export_data_backup,
     get_storage_overview,
     list_agy_conversations,
+    list_gemini_sessions,
     migrate_data_dir,
     open_folder_in_os,
     save_session_meta,
@@ -72,9 +76,11 @@ class SettingsUpdate(BaseModel):
     log_scope: str | None = None
     local_player: str | None = None
     mcp_server_name: str | None = None
+    cli_provider: str | None = None
     agy_model: str | None = None
     agy_effort: str | None = None
     agy_mode: str | None = None
+    gemini_model: str | None = None
     auto_launch_agy: bool | None = None
     working_dir: str | None = None
     data_dir: str | None = None
@@ -154,7 +160,7 @@ class GuiBackendState:
         self.token = token or secrets.token_urlsafe(24)
         self.pty_factory = pty_factory
         self.active_sessions: set[PtySession] = set()
-        self._cached_models: list[dict[str, str]] | None = None
+        self._cached_models: dict[str, list[dict[str, str]]] = {}
 
     @property
     def data_dir(self) -> Path:
@@ -195,7 +201,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         _require_token(x_gui_token)
         return {
             "settings": st.settings.to_dict(),
-            "agy_command": build_agy_launch_command(st.settings),
+            "agy_command": build_cli_launch_command(st.settings),
             "active_context": load_active_context(data_dir=st.data_dir).to_dict(),
         }
 
@@ -219,11 +225,11 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         sync_ok: bool | None = None
         sync_msg: str | None = None
         if payload.sync_mcp:
-            sync_ok, sync_msg = await asyncio.to_thread(sync_agy_mcp_config, st.settings)
+            sync_ok, sync_msg = await asyncio.to_thread(sync_all_mcp_configs, st.settings)
 
         return {
             "settings": st.settings.to_dict(),
-            "agy_command": build_agy_launch_command(st.settings),
+            "agy_command": build_cli_launch_command(st.settings),
             "sync_ok": sync_ok,
             "sync_message": sync_msg,
         }
@@ -231,7 +237,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
     @app.post("/api/sync-mcp")
     async def api_sync_mcp(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
         _require_token(x_gui_token)
-        ok, msg = await asyncio.to_thread(sync_agy_mcp_config, st.settings)
+        ok, msg = await asyncio.to_thread(sync_all_mcp_configs, st.settings)
         return {"ok": ok, "message": msg}
 
     @app.post("/api/install-mod")
@@ -244,13 +250,18 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
 
     @app.get("/api/models")
     async def api_models(
+        provider: str | None = None,
         refresh: bool = False,
         x_gui_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _require_token(x_gui_token)
-        if refresh or st._cached_models is None:
-            st._cached_models = await asyncio.to_thread(fetch_agy_models)
-        return {"models": st._cached_models}
+        prov = (provider or st.settings.cli_provider or "agy").strip().lower()
+        if prov not in ("agy", "gemini"):
+            prov = "agy"
+        if refresh or prov not in st._cached_models:
+            fetcher = fetch_gemini_models if prov == "gemini" else fetch_agy_models
+            st._cached_models[prov] = await asyncio.to_thread(fetcher)
+        return {"provider": prov, "models": st._cached_models[prov]}
 
     # ------------------------------------------------------------------
     # Match Archives, Save Campaigns, & Turn Time-Travel Context
@@ -387,12 +398,22 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
     @app.get("/api/conversations")
     async def api_conversations(
         sort: str = "age",
+        provider: str | None = None,
         x_gui_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _require_token(x_gui_token)
-        return await asyncio.to_thread(
+        prov = (provider or st.settings.cli_provider or "agy").strip().lower()
+        if prov == "gemini":
+            return await asyncio.to_thread(
+                list_gemini_sessions,
+                working_dir=st.settings.working_dir,
+                data_dir=st.data_dir,
+            )
+        res = await asyncio.to_thread(
             list_agy_conversations, sort=sort, limit=0, data_dir=st.data_dir
         )
+        res["provider"] = "agy"
+        return res
 
     @app.post("/api/conversations/{conv_id}/meta")
     async def api_conversation_meta(
@@ -428,9 +449,17 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
     @app.post("/api/conversations/clean")
     async def api_conversations_clean(
         payload: ConversationCleanRequest,
+        provider: str = "agy",
         x_gui_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _require_token(x_gui_token)
+        if provider == "gemini" and payload.ids:
+            ok, msg = await asyncio.to_thread(
+                delete_gemini_session,
+                payload.ids[0],
+                working_dir=st.settings.working_dir,
+            )
+            return {"ok": ok, "message": msg}
         ok, msg = await asyncio.to_thread(
             clean_agy_conversations,
             payload.ids,
@@ -496,7 +525,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         save_settings(st.settings, st.settings_path)
         sync_msg = None
         if payload.sync_mcp:
-            _, sync_msg = await asyncio.to_thread(sync_agy_mcp_config, st.settings)
+            _, sync_msg = await asyncio.to_thread(sync_all_mcp_configs, st.settings)
         return {
             "ok": True,
             "message": msg + (f"；{sync_msg}" if sync_msg else ""),
@@ -537,7 +566,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
     async def api_status(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
         _require_token(x_gui_token)
         ctx = load_active_context(data_dir=st.data_dir)
-        bundle, agy_info = await asyncio.gather(
+        bundle, agy_info, gemini_info = await asyncio.gather(
             probe_all_sources(
                 player_hint=st.settings.local_player or None,
                 logs_dir=st._explicit_logs_dir if ctx.match_id == "live" else None,
@@ -547,6 +576,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                 turn=ctx.target_turn,
             ),
             asyncio.to_thread(fetch_agy_account_summary),
+            asyncio.to_thread(fetch_gemini_account_summary),
         )
         humans = [
             {
@@ -629,10 +659,11 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
             "humans": humans,
             "local_player": bundle.logs.local_player.label if bundle.logs.local_player else None,
             "agy": agy_info,
+            "gemini": gemini_info,
         }
 
     # ------------------------------------------------------------------
-    # Interactive ConPTY Terminal WebSocket (with --resume support)
+    # Interactive ConPTY Terminal WebSocket (agy / gemini + --resume)
     # ------------------------------------------------------------------
 
     @app.websocket("/ws/terminal")
@@ -642,6 +673,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         cols: int = Query(default=100),
         rows: int = Query(default=30),
         launch_agy: bool = Query(default=False),
+        provider: str | None = Query(default=None),
         resume_id: str | None = Query(default=None),
     ) -> None:
         if not token or not secrets.compare_digest(token, st.token):
@@ -655,7 +687,8 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         async def _spawn_session(
             r_cols: int,
             r_rows: int,
-            auto_agy: bool,
+            auto_cli: bool,
+            cli_prov: str | None = None,
             res_id: str | None = None,
         ) -> None:
             nonlocal session, reader_task
@@ -675,7 +708,8 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                 st.settings,
                 rows=r_rows,
                 cols=r_cols,
-                launch_agy=auto_agy,
+                launch_agy=auto_cli,
+                cli_provider=cli_prov or st.settings.cli_provider,
                 resume_id=res_id,
             )
             try:
@@ -699,14 +733,14 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                         break
                 try:
                     await ws.send_json(
-                        {"type": "exit", "message": "\r\n[终端会话已退出，可点击上方“启动 agy”或“纯终端”重新开始]\r\n"}
+                        {"type": "exit", "message": "\r\n[终端会话已退出，可点击上方“启动”或“纯终端”重新开始]\r\n"}
                     )
                 except Exception:
                     pass
 
             reader_task = asyncio.create_task(_pump())
 
-        await _spawn_session(cols, rows, launch_agy, resume_id)
+        await _spawn_session(cols, rows, launch_agy, provider, resume_id)
 
         try:
             while True:
@@ -728,9 +762,11 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                     c = int(msg.get("cols", cols))
                     r = int(msg.get("rows", rows))
                     auto = bool(msg.get("launch_agy", False))
+                    prov_msg = msg.get("provider")
+                    prov_clean = str(prov_msg).strip().lower() if prov_msg else None
                     rid = msg.get("resume_id")
                     rid_clean = str(rid).strip() if rid else None
-                    await _spawn_session(c, r, auto, rid_clean)
+                    await _spawn_session(c, r, auto, prov_clean, rid_clean)
         except WebSocketDisconnect:
             pass
         finally:

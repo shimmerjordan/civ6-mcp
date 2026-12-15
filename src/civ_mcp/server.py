@@ -55,6 +55,7 @@ from civ_mcp.sources import (
     ActiveAdvisorContext,
     build_advisor_briefing,
     capture_game_screen_sync,
+    delegate_analysis_to_gemini_cli,
     format_log_telemetry,
     format_matches_and_turns,
     format_observer_snapshot,
@@ -3352,6 +3353,47 @@ async def get_observer_snapshot(ctx: Context) -> str:
     enabled, includes full `CIV6_MCP_OBS|` JSON city/unit/threat snapshots.
     """
     return format_observer_snapshot()
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def delegate_to_gemini_cli(
+    ctx: Context,
+    prompt: str,
+    include_briefing: bool = True,
+    categories: list[str] | None = None,
+    model: str | None = None,
+    player: str | None = None,
+    scope: str | None = None,
+    match_id: str | None = None,
+    turn: int | None = None,
+) -> str:
+    """Delegate heavy Civ 6 strategic analysis to the local Gemini CLI (`gemini -p`) using Gemini CLI's own OAuth quota.
+
+    Saves `agy` quota by offloading long multi-city build queue planning, tech/civic roadmaps,
+    multi-turn trend reviews, or combat post-mortems to Gemini CLI. Automatically injects the
+    fused Civ 6 advisor briefing (CSV logs + decompressed `.Civ6Save` cities + tech/policy tree
+    + live `Lua.log` events) via stdin so Gemini CLI answers in one fast call without recursive MCP overhead.
+
+    Args:
+        prompt: The strategic analysis question for Gemini CLI to answer.
+        include_briefing: Auto-attach the full fused Civ 6 advisor briefing on stdin (default True).
+        categories: Optional extra telemetry categories to attach, e.g. ["trends", "combat", "research", "builds"].
+        model: Optional Gemini CLI model (e.g. "gemini-2.5-pro", "gemini-3.5-flash", "auto").
+        player: Optional player ID, nickname, or civilization name to pin perspective.
+        scope: "fair" (default), "self", or "all".
+        match_id: Optional archived match ID (or "live").
+        turn: Optional turn number to time-travel to.
+    """
+    return await delegate_analysis_to_gemini_cli(
+        prompt=prompt,
+        include_briefing=include_briefing,
+        categories=categories,
+        model=model,
+        player=player,
+        scope=scope,
+        match_id=match_id,
+        turn=turn if (turn is not None and turn >= 1) else None,
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)

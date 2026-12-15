@@ -363,6 +363,28 @@
     .modal-title { font-size: 13px; font-weight: 700; color: var(--gold); }
     .modal-msg { font-size: 12px; color: var(--text); line-height: 1.45; word-break: break-word; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 2px; }
+    .seg-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--bg-input);
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active { background: var(--gold-soft); color: var(--gold); }
+    .seg-btn.active-gem { background: var(--accent-soft); color: #8cc6ff; }
   </style>
 </head>
 <body>
@@ -382,7 +404,11 @@
       </div>
 
       <button id="toggleSidebarBtn" class="btn active" title="折叠或展开左侧管理面板">☰ 面板</button>
-      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动新 agy 会话">▶ 启动 agy</button>
+      <div class="seg-switch" title="一键切换终端对话引擎（agy Pro 额度 / Gemini CLI 独立额度）">
+        <button id="provAgyBtn" class="seg-btn active" type="button">⚡ agy</button>
+        <button id="provGemBtn" class="seg-btn" type="button">✨ Gemini</button>
+      </div>
+      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动当前选定的 AI CLI 会话">▶ 启动 agy</button>
       <button id="shellBtn" class="btn" title="重启为干净的 PowerShell 命令行">💻 纯终端</button>
     </div>
 
@@ -434,7 +460,8 @@
               <button class="btn quick-btn" data-prompt="调用 civ6 的 inspect_save_file 解包最新 .Civ6Save 存档，并结合 get_log_telemetry(category='builds') 逐城检查我所有城市的建造队列与改进建议。">💾 深层解包最新存档与全城队列</button>
               <button class="btn quick-btn" data-prompt="先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='units') 获取精确城市/科技/兵力账本，再调用 capture_game_screen(region='full') 结合画面地形与阵型给出本回合具体战术操作。">📷 量化账本 + 截屏地形战术联动</button>
               <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry 依次查看 category='research'、'envoys' 和 'combat'，给我科技/市政/政策卡排期、城邦使者与战线建议。">🔬 科技政策排期 · 使者 · 战况</button>
-              <button class="btn quick-btn" data-prompt="/usage">📈 查看 Pro 额度 (/usage)</button>
+              <button class="btn quick-btn" data-prompt-kind="delegate_gemini">✨ 委派给 Gemini 额度深度复盘（省 agy）</button>
+              <button id="quotaQuickBtn" class="btn quick-btn" data-prompt="/usage">📈 查看额度 (/usage)</button>
             </div>
             <div class="item-meta">💡 联机回合内随时在游戏里保存一次存档，即可零 Mod 立刻刷新 .Civ6Save 城市解包数据。</div>
           </div>
@@ -491,8 +518,14 @@
         <section id="tab-sessions" class="tab-pane">
           <div class="card">
             <div class="card-title">
-              <span>agy 历史会话 (<span id="convCount">0</span> · <span id="convTotalSize">0 B</span>)</span>
-              <button id="refreshConvsBtn" class="btn sm">刷新</button>
+              <span>历史会话 (<span id="convCount">0</span> · <span id="convTotalSize">0 B</span>)</span>
+              <div class="row-left">
+                <select id="convProviderSel" style="width: 82px; padding: 2px 5px; font-size: 11px;">
+                  <option value="agy">agy</option>
+                  <option value="gemini">Gemini</option>
+                </select>
+                <button id="refreshConvsBtn" class="btn sm">刷新</button>
+              </div>
             </div>
             <div class="row">
               <input id="convSearchInput" type="text" placeholder="搜索标题、备注或 ID..." style="flex: 1;" />
@@ -547,14 +580,21 @@
             </div>
 
             <div class="row">
-              <button id="saveSyncBtn" class="btn primary" style="flex: 1;">💾 保存并同步 agy MCP</button>
+              <button id="saveSyncBtn" class="btn primary" style="flex: 1;">💾 保存并同步 agy + Gemini MCP</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-title">
-              <span>agy 启动选项与 Mod</span>
+              <span>AI CLI 引擎、模型与 Mod</span>
               <button id="refreshModelsBtn" class="btn sm">刷新模型</button>
+            </div>
+            <div class="field">
+              <label for="cliProviderSel">终端默认 CLI 引擎（决定消耗哪边额度）</label>
+              <select id="cliProviderSel">
+                <option value="agy">⚡ agy — Antigravity CLI (Pro 额度)</option>
+                <option value="gemini">✨ gemini — Gemini CLI (独立 OAuth 额度 · 零扣 agy)</option>
+              </select>
             </div>
             <div class="field">
               <label for="agyModeSel">执行权限模式（默认 Turbo 免反复弹窗确认）</label>
@@ -747,6 +787,15 @@
 
       $("logScopeSel").value = s.log_scope || "fair";
       $("localPlayerInput").value = s.local_player || "";
+      const prov = s.cli_provider === "gemini" ? "gemini" : "agy";
+      $("cliProviderSel").value = prov;
+      $("provAgyBtn").className = `seg-btn${prov === "agy" ? " active" : ""}`;
+      $("provGemBtn").className = `seg-btn${prov === "gemini" ? " active-gem" : ""}`;
+      $("launchAgyBtn").textContent = prov === "gemini" ? "✨ 启动 Gemini" : "▶ 启动 agy";
+      $("quotaQuickBtn").textContent = prov === "gemini" ? "📈 查看 Gemini 统计 (/stats)" : "📈 查看 Pro 额度 (/usage)";
+      $("quotaQuickBtn").setAttribute("data-prompt", prov === "gemini" ? "/stats" : "/usage");
+      $("effortSel").closest(".field").style.display = prov === "gemini" ? "none" : "flex";
+
       $("agyModeSel").value = s.agy_mode !== undefined ? s.agy_mode : "turbo";
       $("effortSel").value = s.agy_effort || "";
       $("autoLaunchChk").checked = !!s.auto_launch_agy;
@@ -759,8 +808,9 @@
         term.options.fontSize = fs;
         scheduleFit();
       }
-      if ($("modelSel").querySelector(`option[value="${CSS.escape(s.agy_model || "")}"]`)) {
-        $("modelSel").value = s.agy_model || "";
+      const desiredModel = prov === "gemini" ? (s.gemini_model || "") : (s.agy_model || "");
+      if ($("modelSel").querySelector(`option[value="${CSS.escape(desiredModel)}"]`)) {
+        $("modelSel").value = desiredModel;
       }
     }
 
@@ -976,6 +1026,7 @@
         const matchObj = (cachedMatches.archived || []).find((m) => m.match_id === c.match_id);
         const matchTag = c.match_id ? `<span class="badge badge-hist" style="font-size:10px;padding:1px 5px;">${esc(matchObj ? matchObj.name : c.match_id)}</span>` : "";
 
+        const isGem = (c.provider || $("convProviderSel").value) === "gemini";
         box.innerHTML = `
           <div class="item-head">
             <span class="item-title clamp-2" title="${esc(displayTitle)}">${c.pinned ? "📌 " : ""}${esc(displayTitle)}</span>
@@ -986,24 +1037,31 @@
           <div class="item-actions">
             <button class="btn sm primary" data-act="resume" title="在嵌入终端恢复此历史对话">▶ 恢复</button>
             <button class="btn sm" data-act="edit" title="设置别名、备注、置顶或关联对局">🏷️ 备注</button>
-            <button class="btn sm" data-act="compact" title="压缩会话减小磁盘占用">📦 压缩</button>
+            ${isGem ? "" : '<button class="btn sm" data-act="compact" title="压缩会话减小磁盘占用">📦 压缩</button>'}
             <button class="btn sm danger" data-act="delete" title="删除此历史会话">🗑️</button>
           </div>
           <div class="inline-edit" style="display:none;"></div>
         `;
 
         box.querySelector('[data-act="resume"]').onclick = () => {
-          connectTerminal(true, c.id);
-          showToast(`正在恢复历史会话 ${c.id.slice(0, 8)}...`, 2400);
+          const targetProv = isGem ? "gemini" : "agy";
+          const resArg = isGem ? (c.resume_arg || c.id) : c.id;
+          connectTerminal(true, resArg, targetProv);
+          showToast(`正在使用 ${targetProv} 恢复历史会话 ${c.id.slice(0, 8)}...`, 2400);
         };
-        box.querySelector('[data-act="compact"]').onclick = async () => {
-          const r = await apiPost("/api/conversations/compact", { ids: [c.id] });
-          showToast(r.message, 2800);
-          loadConversations();
-        };
+        const cmpBtn = box.querySelector('[data-act="compact"]');
+        if (cmpBtn) {
+          cmpBtn.onclick = async () => {
+            const r = await apiPost("/api/conversations/compact", { ids: [c.id] });
+            showToast(r.message, 2800);
+            loadConversations();
+          };
+        }
         box.querySelector('[data-act="delete"]').onclick = async () => {
-          if (!(await uiConfirm(`确认永久删除 agy 会话「${displayTitle}」(${c.size})？`))) return;
-          const r = await apiPost("/api/conversations/clean", { ids: [c.id] });
+          const label = isGem ? "Gemini" : "agy";
+          if (!(await uiConfirm(`确认永久删除 ${label} 会话「${displayTitle}」(${c.size})？`))) return;
+          const delId = isGem ? (c.resume_arg || c.id) : c.id;
+          const r = await apiPost(`/api/conversations/clean?provider=${encodeURIComponent(isGem ? "gemini" : "agy")}`, { ids: [delId] });
           showToast(r.message, 2600);
           loadConversations();
         };
@@ -1052,10 +1110,15 @@
     async function loadConversations() {
       try {
         const sort = $("convSortSel").value || "age";
-        const data = await apiGet(`/api/conversations?sort=${encodeURIComponent(sort)}`);
+        const prov = $("convProviderSel").value || currentSettings.cli_provider || "agy";
+        const data = await apiGet(`/api/conversations?sort=${encodeURIComponent(sort)}&provider=${encodeURIComponent(prov)}`);
         cachedConvs = data.conversations || [];
         $("convCount").textContent = String(data.total_count || 0);
         $("convTotalSize").textContent = data.total_size || "0 B";
+        if (data.error && !cachedConvs.length) {
+          $("convList").innerHTML = `<div class="item-meta" style="color:var(--amber);">${esc(data.error)}</div>`;
+          return;
+        }
         renderConversations();
       } catch (err) {
         $("convList").innerHTML = `<div class="item-meta">加载失败: ${esc(err.message)}</div>`;
@@ -1184,7 +1247,8 @@
       ws.send(JSON.stringify({ type: "input", data: text }));
     }
 
-    function connectTerminal(launchAgy, resumeId = null) {
+    function connectTerminal(launchAgy, resumeId = null, provider = null) {
+      const effProv = provider || currentSettings.cli_provider || "agy";
       if (ws && ws.readyState === WebSocket.OPEN) {
         term.clear();
         ws.send(JSON.stringify({
@@ -1192,6 +1256,7 @@
           cols: term.cols || 100,
           rows: term.rows || 30,
           launch_agy: !!launchAgy,
+          provider: effProv,
           resume_id: resumeId || null,
         }));
         term.focus();
@@ -1200,7 +1265,7 @@
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const cols = term?.cols || 100;
       const rows = term?.rows || 30;
-      let url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}`;
+      let url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}&provider=${encodeURIComponent(effProv)}`;
       if (resumeId) url += `&resume_id=${encodeURIComponent(resumeId)}`;
       ws = new WebSocket(url);
 
@@ -1216,12 +1281,13 @@
     }
 
     /* ---------------- Models & Live Status ---------------- */
-    async function loadModels(refresh = false) {
+    async function loadModels(refresh = false, provider = null) {
       try {
-        const data = await apiGet(`/api/models?refresh=${refresh ? "true" : "false"}`);
+        const prov = provider || currentSettings.cli_provider || "agy";
+        const data = await apiGet(`/api/models?provider=${encodeURIComponent(prov)}&refresh=${refresh ? "true" : "false"}`);
         const sel = $("modelSel");
-        const desired = currentSettings.agy_model || "";
-        sel.innerHTML = '<option value="">跟随 agy 默认模型</option>';
+        const desired = prov === "gemini" ? (currentSettings.gemini_model || "") : (currentSettings.agy_model || "");
+        sel.innerHTML = `<option value="">跟随 ${prov} 默认模型</option>`;
         for (const m of data.models || []) {
           const opt = document.createElement("option");
           opt.value = m.id;
@@ -1267,8 +1333,14 @@
         }
 
         const agy = data.agy || {};
-        const usageHtml = (agy.usage || []).slice(0, 4).map((u) => `<div>• ${esc(u)}</div>`).join("");
-        $("agyAccountBox").innerHTML = `<div style="color:var(--text);font-weight:600;margin-bottom:2px;">agy: ${esc(agy.account || "未知")}</div>${usageHtml}`;
+        const gem = data.gemini || {};
+        const usageHtml = (agy.usage || []).slice(0, 3).map((u) => `<div>• ${esc(u)}</div>`).join("");
+        const gemColor = gem.authenticated ? "var(--green)" : "var(--amber)";
+        $("agyAccountBox").innerHTML = `
+          <div style="color:var(--text);font-weight:600;margin-bottom:2px;">⚡ agy: ${esc(agy.account || "未知")}</div>
+          ${usageHtml}
+          <div style="color:${gemColor};margin-top:4px;border-top:1px dashed var(--border);padding-top:4px;">✨ ${esc(gem.account || "Gemini CLI 未检测")}</div>
+        `;
       } catch (err) {
         $("sourcesList").innerHTML = `<div class="src-detail">状态刷新失败: ${esc(err.message)}</div>`;
       }
@@ -1300,15 +1372,39 @@
         setTimeout(() => scheduleFit(), 180);
       };
 
+      async function switchCliProvider(prov, restartTerm = true) {
+        const target = prov === "gemini" ? "gemini" : "agy";
+        await savePartial({ cli_provider: target });
+        $("convProviderSel").value = target;
+        await loadModels(false, target);
+        if (restartTerm) {
+          connectTerminal(true, null, target);
+          showToast(
+            target === "gemini"
+              ? "已切换到 Gemini CLI（独立 OAuth 额度 · Turbo 免确认）"
+              : "已切换到 agy CLI（Pro 额度 · Turbo 免确认）",
+            2400
+          );
+        }
+      }
+
+      $("provAgyBtn").onclick = () => switchCliProvider("agy", true);
+      $("provGemBtn").onclick = () => switchCliProvider("gemini", true);
+      $("cliProviderSel").onchange = () => switchCliProvider($("cliProviderSel").value, false);
+
       $("launchAgyBtn").onclick = async () => {
-        await savePartial({
+        const prov = $("cliProviderSel").value || currentSettings.cli_provider || "agy";
+        const patch = {
+          cli_provider: prov,
           agy_mode: $("agyModeSel").value,
-          agy_model: $("modelSel").value,
           agy_effort: $("effortSel").value,
-        });
-        connectTerminal(true, null);
+        };
+        if (prov === "gemini") patch.gemini_model = $("modelSel").value;
+        else patch.agy_model = $("modelSel").value;
+        await savePartial(patch);
+        connectTerminal(true, null, prov);
         const modeTxt = $("agyModeSel").value === "turbo" ? " (Turbo 免确认)" : "";
-        showToast(`正在启动新的 agy 会话${modeTxt}...`, 1600);
+        showToast(`正在启动新的 ${prov} 会话${modeTxt}...`, 1600);
       };
 
       $("shellBtn").onclick = () => {
@@ -1350,7 +1446,8 @@
       document.querySelectorAll(".quick-btn").forEach((btn) => {
         btn.onclick = () => {
           let prompt = btn.getAttribute("data-prompt") || "";
-          if (btn.getAttribute("data-prompt-kind") === "briefing") {
+          const kind = btn.getAttribute("data-prompt-kind");
+          if (kind === "briefing") {
             const tt = activeContext.target_turn;
             const mid = activeContext.match_id;
             const extra = [];
@@ -1359,6 +1456,11 @@
             prompt = extra.length
               ? `先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='research') 获取【${extra.join(" · ")}】的全量量化账本（不要仅凭猜测），给出 3 条最关键的策略建议。`
               : "先调用 civ6 的 get_mp_advisor_briefing（融合最新 .Civ6Save 存档解包、全部城市队列、科技市政政策与原生日志），分析我当前回合局势并给出 3 条最优先的具体建议。";
+          } else if (kind === "delegate_gemini") {
+            const prov = currentSettings.cli_provider || "agy";
+            prompt = prov === "gemini"
+              ? "调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='research')、get_log_telemetry(category='trends')，做一次全城建造排期、科技市政路线与外交战局深度复盘。"
+              : "调用 civ6 的 delegate_to_gemini_cli 工具（include_briefing=True, categories=['research','trends','combat']），把全城建造排期、科技市政路线与战局深度复盘委派给 Gemini CLI 独立额度来分析并汇总给我。";
           }
           if (!prompt) return;
           sendTerminalInput(prompt + "\r");
@@ -1385,6 +1487,7 @@
 
       // Conversations tab actions
       $("refreshConvsBtn").onclick = () => loadConversations();
+      $("convProviderSel").onchange = () => loadConversations();
       $("convSortSel").onchange = () => loadConversations();
       $("convSearchInput").oninput = () => renderConversations();
       $("batchCleanConvsBtn").onclick = async () => {
@@ -1406,18 +1509,19 @@
       $("saveSyncBtn").onclick = async () => {
         $("saveSyncBtn").disabled = true;
         try {
-          await savePartial(
-            {
-              read_only: $("readOnlyChk").checked,
-              log_scope: $("logScopeSel").value,
-              local_player: $("localPlayerInput").value.trim(),
-              agy_mode: $("agyModeSel").value,
-              agy_model: $("modelSel").value,
-              agy_effort: $("effortSel").value,
-              auto_launch_agy: $("autoLaunchChk").checked,
-            },
-            true
-          );
+          const prov = $("cliProviderSel").value || "agy";
+          const patch = {
+            read_only: $("readOnlyChk").checked,
+            log_scope: $("logScopeSel").value,
+            local_player: $("localPlayerInput").value.trim(),
+            cli_provider: prov,
+            agy_mode: $("agyModeSel").value,
+            agy_effort: $("effortSel").value,
+            auto_launch_agy: $("autoLaunchChk").checked,
+          };
+          if (prov === "gemini") patch.gemini_model = $("modelSel").value;
+          else patch.agy_model = $("modelSel").value;
+          await savePartial(patch, true);
           await loadStatus();
         } finally {
           $("saveSyncBtn").disabled = false;
@@ -1432,7 +1536,7 @@
       $("fontSizeSlider").onchange = () => savePartial({ font_size: Number($("fontSizeSlider").value) });
       $("agyModeSel").onchange = async () => {
         await savePartial({ agy_mode: $("agyModeSel").value });
-        showToast("已保存执行模式，点击右上角「▶ 启动 agy」立即生效", 2400);
+        showToast("已保存执行模式，点击右上角启动按钮立即生效", 2400);
       };
       $("autoLaunchChk").onchange = () => savePartial({ auto_launch_agy: $("autoLaunchChk").checked });
       $("refreshModelsBtn").onclick = () => { showToast("正在刷新模型...", 1400); loadModels(true); };
@@ -1472,11 +1576,12 @@
     async function boot() {
       const cfg = await apiGet("/api/config");
       applySettingsToUI(cfg.settings);
+      $("convProviderSel").value = cfg.settings.cli_provider || "agy";
       if (cfg.active_context) activeContext = cfg.active_context;
       initTerminal();
       wireEvents();
-      connectTerminal(!!cfg.settings.auto_launch_agy, null);
-      loadModels(false);
+      connectTerminal(!!cfg.settings.auto_launch_agy, null, cfg.settings.cli_provider || "agy");
+      loadModels(false, cfg.settings.cli_provider || "agy");
       await loadMatches();
       loadStatus();
       const initTab = new URLSearchParams(location.search).get("tab");

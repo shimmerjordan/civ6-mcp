@@ -18,8 +18,8 @@ def test_tool_registry():
     tools = asyncio.run(mcp.list_tools())
     read_only = [t for t in tools if t.annotations and t.annotations.read_only_hint]
     destructive = [t for t in tools if t.annotations and t.annotations.destructive_hint]
-    assert len(tools) == 85
-    assert len(read_only) == 43
+    assert len(tools) == 86
+    assert len(read_only) == 44
     assert len(destructive) == 8
     assert all(t.description for t in tools)
 
