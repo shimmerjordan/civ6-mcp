@@ -131,13 +131,31 @@ class TestGuiConfig:
         assert "CIV_MCP_LOG_SCOPE=all" in cmd_full
 
     def test_build_agy_launch_and_shell_argv(self):
+        # Default agy_mode is 'turbo' -> auto-approves tool calls via --dangerously-skip-permissions
         s = gui_cfg.GuiSettings(agy_model="gemini-4-hydrogen-high", agy_effort="high")
+        assert s.agy_mode == "turbo"
         cmd = build_agy_launch_command(s)
+        assert "--dangerously-skip-permissions" in cmd
         assert "--model" in cmd and "gemini-4-hydrogen-high" in cmd
         assert "--effort" in cmd and "high" in cmd
 
         argv = build_shell_argv(s, launch_agy=True)
+        assert any("--dangerously-skip-permissions" in part for part in argv)
         assert any("gemini-4-hydrogen-high" in part for part in argv)
+
+        # Explicit non-turbo mode uses --mode and omits --dangerously-skip-permissions
+        s_auto = gui_cfg.GuiSettings(agy_mode="auto")
+        cmd_auto = build_agy_launch_command(s_auto, resume_id="abc-123")
+        assert "--dangerously-skip-permissions" not in cmd_auto
+        assert "--mode" in cmd_auto and "auto" in cmd_auto
+        assert "--resume" in cmd_auto and "abc-123" in cmd_auto
+
+        # Empty string falls back to agy CLI default (no mode flags)
+        s_def = gui_cfg.GuiSettings(agy_mode="")
+        assert s_def.agy_mode == ""
+        cmd_def = build_agy_launch_command(s_def)
+        assert "--dangerously-skip-permissions" not in cmd_def
+        assert "--mode" not in cmd_def
 
     def test_install_observer_mod_copies_files(self, tmp_path):
         repo_root = Path(__file__).resolve().parents[1]

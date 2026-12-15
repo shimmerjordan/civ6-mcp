@@ -63,9 +63,14 @@ def build_agy_launch_command(
     *,
     resume_id: str | None = None,
 ) -> str:
-    """Construct the shell invocation for ``agy`` honoring model/effort/resume settings."""
+    """Construct the shell invocation for ``agy`` honoring mode/model/effort/resume settings."""
+    mode = getattr(settings, "agy_mode", "turbo")
     if sys.platform == "win32":
         parts = ["agy"]
+        if mode == "turbo":
+            parts.append("--dangerously-skip-permissions")
+        elif mode in ("auto", "accept-edits", "plan"):
+            parts.extend(["--mode", f"'{mode}'"])
         if resume_id:
             parts.extend(["--resume", f"'{resume_id}'"])
         if settings.agy_model:
@@ -75,6 +80,10 @@ def build_agy_launch_command(
         return " ".join(parts)
 
     parts = [shlex.quote(find_agy_executable() or "agy")]
+    if mode == "turbo":
+        parts.append("--dangerously-skip-permissions")
+    elif mode in ("auto", "accept-edits", "plan"):
+        parts.extend(["--mode", shlex.quote(mode)])
     if resume_id:
         parts.extend(["--resume", shlex.quote(resume_id)])
     if settings.agy_model:

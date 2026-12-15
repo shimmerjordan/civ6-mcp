@@ -16,6 +16,7 @@ from civ_mcp.sources.paths import get_mods_dir
 
 DEFAULT_SETTINGS_PATH = Path.home() / ".civ6-mcp" / "gui_settings.json"
 VALID_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max")
+VALID_AGY_MODES = ("turbo", "auto", "accept-edits", "plan", "")
 
 
 def _default_repo_dir() -> str:
@@ -46,6 +47,7 @@ class GuiSettings:
     # agy CLI launch options
     agy_model: str = ""
     agy_effort: str = ""
+    agy_mode: str = "turbo"
     auto_launch_agy: bool = True
     working_dir: str = ""
     data_dir: str = ""
@@ -65,6 +67,8 @@ class GuiSettings:
             if self.agy_effort and self.agy_effort.strip().lower() in VALID_EFFORTS
             else ""
         )
+        raw_mode = "" if self.agy_mode is None else str(self.agy_mode).strip().lower()
+        self.agy_mode = raw_mode if raw_mode in VALID_AGY_MODES else "turbo"
         self.local_player = (self.local_player or "").strip()
         self.agy_model = (self.agy_model or "").strip()
         self.mcp_server_name = (self.mcp_server_name or "civ6").strip() or "civ6"

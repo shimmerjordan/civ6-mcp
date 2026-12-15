@@ -74,6 +74,7 @@ class SettingsUpdate(BaseModel):
     mcp_server_name: str | None = None
     agy_model: str | None = None
     agy_effort: str | None = None
+    agy_mode: str | None = None
     auto_launch_agy: bool | None = None
     working_dir: str | None = None
     data_dir: str | None = None

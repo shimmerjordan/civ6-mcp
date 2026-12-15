@@ -557,6 +557,16 @@
               <button id="refreshModelsBtn" class="btn sm">刷新模型</button>
             </div>
             <div class="field">
+              <label for="agyModeSel">执行权限模式（默认 Turbo 免反复弹窗确认）</label>
+              <select id="agyModeSel">
+                <option value="turbo">⚡ turbo — 全自动免权限确认（推荐）</option>
+                <option value="auto">auto — 自动放行安全操作</option>
+                <option value="accept-edits">accept-edits — 仅自动同意文件修改</option>
+                <option value="plan">plan — 仅规划方案</option>
+                <option value="">跟随 agy 默认模式</option>
+              </select>
+            </div>
+            <div class="field">
               <label for="modelSel">模型 (--model)</label>
               <select id="modelSel"><option value="">跟随 agy 默认模型</option></select>
             </div>
@@ -737,6 +747,7 @@
 
       $("logScopeSel").value = s.log_scope || "fair";
       $("localPlayerInput").value = s.local_player || "";
+      $("agyModeSel").value = s.agy_mode !== undefined ? s.agy_mode : "turbo";
       $("effortSel").value = s.agy_effort || "";
       $("autoLaunchChk").checked = !!s.auto_launch_agy;
       if (s.data_dir) $("dataDirInput").value = s.data_dir;
@@ -1290,9 +1301,14 @@
       };
 
       $("launchAgyBtn").onclick = async () => {
-        await savePartial({ agy_model: $("modelSel").value, agy_effort: $("effortSel").value });
+        await savePartial({
+          agy_mode: $("agyModeSel").value,
+          agy_model: $("modelSel").value,
+          agy_effort: $("effortSel").value,
+        });
         connectTerminal(true, null);
-        showToast("正在启动新的 agy 会话...", 1600);
+        const modeTxt = $("agyModeSel").value === "turbo" ? " (Turbo 免确认)" : "";
+        showToast(`正在启动新的 agy 会话${modeTxt}...`, 1600);
       };
 
       $("shellBtn").onclick = () => {
@@ -1395,6 +1411,7 @@
               read_only: $("readOnlyChk").checked,
               log_scope: $("logScopeSel").value,
               local_player: $("localPlayerInput").value.trim(),
+              agy_mode: $("agyModeSel").value,
               agy_model: $("modelSel").value,
               agy_effort: $("effortSel").value,
               auto_launch_agy: $("autoLaunchChk").checked,
@@ -1413,6 +1430,10 @@
         if (term) { term.options.fontSize = fs; scheduleFit(); }
       };
       $("fontSizeSlider").onchange = () => savePartial({ font_size: Number($("fontSizeSlider").value) });
+      $("agyModeSel").onchange = async () => {
+        await savePartial({ agy_mode: $("agyModeSel").value });
+        showToast("已保存执行模式，点击右上角「▶ 启动 agy」立即生效", 2400);
+      };
       $("autoLaunchChk").onchange = () => savePartial({ auto_launch_agy: $("autoLaunchChk").checked });
       $("refreshModelsBtn").onclick = () => { showToast("正在刷新模型...", 1400); loadModels(true); };
       $("refreshStatusBtn").onclick = () => { loadStatus(); showToast("数据源状态已刷新", 1200); };
