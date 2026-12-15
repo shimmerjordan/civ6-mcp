@@ -15,11 +15,13 @@ Playing a **multiplayer game with friends** (even as a client where FireTuner ma
 - **Multiplayer Safety Guards** (waiting-on-humans `MP_WAITING` turn handling, skipping single-player `Network.SaveGame`, blocking accidental `Network.LeaveGame()` / kill / restart)
 - **Resizable, Always-on-Top 4-Tab Desktop GUI (`scripts/launch_gui.bat`)** with live opacity control, an embedded ConPTY `agy` interactive terminal, **Match Archiving + Turn Time-Travel (`T1..N`)**, **Historical `agy` Conversation Management** (resume/alias/note/pin/link/compact/clean), and **Self-Managed Local Storage** (custom `data_dir` migration, ZIP backup export, and safe per-bucket cleanup)
 
+- **Dual-Transport Northbound MCP (`--transport stdio | streamable-http`) + OAuth 2.0 (`src/civ_mcp/auth.py`) + Compact 6-Tool Profile (`--profile compact`)** — connect directly from **Official Gemini App ("Custom apps")** via on-demand Tailscale Funnel / Cloudflare Tunnel (`scripts/start_gemini_http_mcp.ps1`), or local `stdio` clients (`Gemini CLI`, `agy`, Claude)
+
 ![Civ 6 MCP Advisor Desktop GUI](docs/images/advisor-gui.png)
 
 ## Capabilities
 
-86 tools covering the full gameplay loop (including 10 multi-source read-only advisor, deep `.Civ6Save` inspection, Gemini CLI quota offloading & match/turn context tools):
+92 tools covering the full gameplay loop (including 16 read-only advisor tools — 6 compact novice/multiplayer coaching tools + 10 deep telemetry/save/screen/Gemini-delegation tools — and the built-in `civ6_novice_advisor` prompt):
 
 - **Units** — list, move, attack, fortify, found cities, build improvements, promote, upgrade
 - **Cities** — inspect, set production, purchase units/buildings with gold, manage focus

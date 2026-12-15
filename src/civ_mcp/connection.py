@@ -26,12 +26,20 @@ class LuaError(Exception):
 class GameConnection:
     """Persistent FireTuner TCP connection to Civ 6."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 4318):
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 4318,
+        connect_timeout: float = 2.0,
+    ):
         self.host = host
         self.port = port
+        self.connect_timeout = connect_timeout
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
+        self._last_connect_fail_at: float = 0.0
+        self._last_connect_error: str = ""
         self.app_identity: str | None = None  # APP: reply from the last handshake
         self.lua_states: dict[int, str] = {}  # index -> name
         self.gamecore_index: int | None = None
@@ -43,19 +51,40 @@ class GameConnection:
 
     async def connect(self) -> None:
         """Connect to Civ 6 and discover Lua state indexes."""
+        now = asyncio.get_running_loop().time()
+        if (
+            self._last_connect_fail_at > 0
+            and (now - self._last_connect_fail_at) < 1.5
+            and self._last_connect_error
+        ):
+            # Coalesce bursts of queued concurrent calls when game is offline
+            raise ConnectionError(self._last_connect_error)
+
         log.info("Connecting to Civ 6 at %s:%d", self.host, self.port)
         try:
             self._reader, self._writer = await tuner_client.connect(
-                self.host, self.port
+                self.host, self.port, timeout=self.connect_timeout
             )
         except (asyncio.TimeoutError, OSError) as e:
-            raise ConnectionError(
+            msg = (
                 f"Cannot connect to Civ 6 at {self.host}:{self.port}. "
                 "Is the game running with EnableTuner=1?"
+            )
+            self._last_connect_fail_at = asyncio.get_running_loop().time()
+            self._last_connect_error = msg
+            raise ConnectionError(msg) from e
+        self._last_connect_fail_at = 0.0
+        self._last_connect_error = ""
+        try:
+            app_identity, raw_states = await asyncio.wait_for(
+                tuner_client.handshake(self._reader, self._writer),
+                timeout=max(self.connect_timeout + 3.0, 5.0),
+            )
+        except (asyncio.TimeoutError, OSError, asyncio.IncompleteReadError) as e:
+            await self.disconnect()
+            raise ConnectionError(
+                f"FireTuner handshake with Civ 6 at {self.host}:{self.port} failed or timed out."
             ) from e
-        app_identity, raw_states = await tuner_client.handshake(
-            self._reader, self._writer
-        )
         self.app_identity = app_identity
         log.info("Connected: %s", app_identity)
 
@@ -111,20 +140,53 @@ class GameConnection:
             )
 
     async def execute_read(self, lua_code: str, timeout: float = 5.0) -> list[str]:
-        """Execute Lua in GameCore context (read state). Returns parsed output lines."""
-        await self._ensure_game_states()
-        return await self._execute_and_collect(self.gamecore_index, lua_code, timeout)
+        """Execute Lua in GameCore context (read state). Strictly serialized by global lock."""
+        async with self._lock:
+            await self._ensure_game_states()
+            assert self.gamecore_index is not None
+            return await self._locked_execute_with_retry(
+                "gamecore", lua_code, timeout
+            )
 
     async def execute_write(self, lua_code: str, timeout: float = 5.0) -> list[str]:
-        """Execute Lua in InGame context (issue commands). Returns parsed output lines."""
-        await self._ensure_game_states()
-        return await self._execute_and_collect(self.ingame_index, lua_code, timeout)
+        """Execute Lua in InGame context (issue commands). Strictly serialized by global lock."""
+        async with self._lock:
+            await self._ensure_game_states()
+            assert self.ingame_index is not None
+            return await self._locked_execute_with_retry(
+                "ingame", lua_code, timeout
+            )
 
     async def execute_in_state(
         self, state_index: int, lua_code: str, timeout: float = 5.0
     ) -> list[str]:
-        """Execute Lua in an arbitrary state index. Returns parsed output lines."""
+        """Execute Lua in an arbitrary state index. Strictly serialized by global lock."""
         return await self._execute_and_collect(state_index, lua_code, timeout)
+
+    async def _locked_execute_with_retry(
+        self, target: str, lua_code: str, timeout: float
+    ) -> list[str]:
+        """Execute while already holding ``self._lock``; reconnect once on dead socket."""
+        idx = self.gamecore_index if target == "gamecore" else self.ingame_index
+        assert idx is not None
+        try:
+            return await self._locked_execute(idx, lua_code, timeout)
+        except asyncio.TimeoutError:
+            # Reset socket so half-read output cannot corrupt subsequent commands
+            await self.disconnect()
+            raise ConnectionError(
+                f"Civ 6 FireTuner timed out after {timeout:.1f}s (game may be busy or on main menu)."
+            ) from None
+        except (ConnectionError, OSError, asyncio.IncompleteReadError):
+            log.info("Connection lost, reconnecting...")
+            await self.reconnect()
+            if self.gamecore_index is None or self.ingame_index is None:
+                raise ConnectionError(
+                    "GameCore_Tuner/InGame states not found after reconnect."
+                ) from None
+            retry_idx = self.gamecore_index if target == "gamecore" else self.ingame_index
+            assert retry_idx is not None
+            return await self._locked_execute(retry_idx, lua_code, timeout)
 
     async def _execute_and_collect(
         self, state_index: int, lua_code: str, timeout: float
@@ -133,10 +195,15 @@ class GameConnection:
 
         Auto-reconnects once on dead socket (e.g. after game crash/reload).
         """
-        await self.ensure_connected()
         async with self._lock:
+            await self.ensure_connected()
             try:
                 return await self._locked_execute(state_index, lua_code, timeout)
+            except asyncio.TimeoutError:
+                await self.disconnect()
+                raise ConnectionError(
+                    f"Civ 6 FireTuner timed out after {timeout:.1f}s."
+                ) from None
             except (ConnectionError, OSError, asyncio.IncompleteReadError):
                 # Dead socket — reconnect once and retry (still holding lock)
                 log.info("Connection lost, reconnecting...")

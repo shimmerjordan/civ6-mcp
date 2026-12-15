@@ -148,3 +148,47 @@ Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
 8. `get_save_timeline(mode="all", include_prev=False, limit=12)` — Parses `Saves/Multi` and `Saves/Single` `.Civ6Save` headers (including binary turn numbers on manual localized saves).
 9. `get_observer_snapshot()` — Reads both Zero-Mod live `Lua.log` UI telemetry (trade routes, clicked city hexes, map script, UI mods) and optional `CIV6_MCP_OBS|` JSON snapshots.
 10. `delegate_to_gemini_cli(prompt, include_briefing=True, categories=None, model=None, ...)` — Offloads heavy strategic analysis (multi-city build plans, tech/civic roadmaps, combat post-mortems) to the local official Gemini CLI (`gemini -p`) on Gemini CLI's independent OAuth quota while auto-injecting the fused Civ 6 briefing on stdin.
+
+---
+
+## 7. Connecting Official Gemini App ("Custom apps") & Dual-Transport Architecture
+
+`civ-mcp` supports **dual northbound transports** and a **compact 6-tool read-only advisor profile** (`--profile compact`) so it works with BOTH local MCP hosts (`stdio`) AND the official **Gemini Web / Windows App (`Connected Apps → Custom apps`, requiring public HTTPS Streamable HTTP + OAuth 2.0)**:
+
+### Compact 6-Tool Read-Only Profile (`--profile compact`) + `civ6_novice_advisor` Prompt
+Every tool carries `readOnlyHint=True`, uses live FireTuner (TCP 4318, strictly serialized via global `asyncio.Lock` + turn-level memory cache) when available, seamlessly falls back to Zero-Mod `.Civ6Save` + CSV + `Lua.log` in multiplayer lobbies, and throws an explicit `ToolError` if Civ 6 is offline with no local logs:
+1. `get_turn_briefing(force_refresh=False)` — Compact single-shot empire snapshot (<= 3,800 chars).
+2. `get_cities_detail(force_refresh=False)` — Population, housing, amenities, yields, districts, remaining specialty district slots, build queues & governors.
+3. `get_map_advisor_region(center_x=None, center_y=None, unit_id=None, radius=4, force_refresh=False)` — Fog-of-war-safe local hexes & settle/district placement hints.
+4. `get_tech_civic_status(force_refresh=False)` — Active/next techs & civics, Eureka/Inspiration boosts, active government & policy cards.
+5. `get_diplomacy_and_city_states(force_refresh=False)` — Met civ relations, surplus tradable luxury/strategic resources, city-state envoys & Suzerains.
+6. `get_units_and_threats(force_refresh=False)` — Local units, builder charges/tasks, and visible nearby barbarians/threats.
+* **Built-in MCP Prompt**: `civ6_novice_advisor` enforces a 3-part Chinese coaching structure (`Top 3 本回合行动指令` → `机制解释` → `未来 5～10 回合目标`).
+
+### Mode A: Local `stdio` (Desktop MCP Clients / Gemini CLI / `agy`)
+```powershell
+# Recommended compact 6-tool read-only profile with UTF-8 stdio hygiene
+$env:PYTHONUTF8 = "1"
+uv run --no-sync --directory F:\Games\civ6-mcp civ-mcp --transport stdio --profile compact
+```
+
+### Mode B: Remote `streamable-http` + OAuth 2.0 (Official Gemini App → Custom Apps)
+1. **Start the local OAuth-protected Streamable HTTP server** (defaults to `127.0.0.1:8765/mcp`, strict `compact` read-only profile, RFC 7591 Dynamic Client Registration restricted to `oauth-redirect.googleusercontent.com`, PKCE `S256`, local one-time passcode consent page, and 5-strike 15-minute brute-force lockout):
+   ```powershell
+   .\scripts\start_gemini_http_mcp.ps1 -PublicUrl https://<your-node>.ts.net
+   ```
+2. **Expose port `8765` on demand during your gaming session** (press `Ctrl+C` when done):
+   ```powershell
+   # Tailscale Funnel (if Tailscale is installed)
+   tailscale funnel 8765
+
+   # Or Cloudflare Quick Tunnel
+   cloudflared tunnel --url http://127.0.0.1:8765
+   ```
+3. **Add in Gemini App**: open **Connected Apps → Custom apps**, paste `https://<your-tunnel-domain>/mcp`, complete the OAuth login using the one-time passcode printed in your PowerShell window, and start chatting on your personal Gemini quota!
+
+### Verifying Southbound FireTuner Concurrency (Milestone 1)
+```powershell
+.\.venv\Scripts\python.exe scripts\verify_southbound.py
+```
+Fires 10 concurrent read-only queries through `GameConnection._lock` to verify serialized TCP 4318 execution and <5s fault-tolerant offline/main-menu failure handling.

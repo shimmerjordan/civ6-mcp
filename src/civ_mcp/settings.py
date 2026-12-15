@@ -57,19 +57,42 @@ CAPTURES_DIR_ENV = "CIV_MCP_CAPTURES_DIR"
 DATA_DIR_ENV = "CIV_MCP_DATA_DIR"
 TARGET_TURN_ENV = "CIV_MCP_TARGET_TURN"
 MATCH_ID_ENV = "CIV_MCP_MATCH_ID"
+ADVISOR_PROFILE_ENV = "CIV_MCP_ADVISOR_PROFILE"
+TRANSPORT_ENV = "CIV_MCP_TRANSPORT"
+PUBLIC_URL_ENV = "CIV_MCP_PUBLIC_URL"
 
 VALID_LOG_SCOPES = frozenset({"fair", "self", "all"})
+VALID_ADVISOR_PROFILES = frozenset({"full", "readonly", "compact"})
+
+
+def advisor_profile(environ: Mapping[str, str] | None = None) -> str:
+    """Resolve active server tool profile: ``'full'`` | ``'readonly'`` | ``'compact'``.
+
+    - ``compact``: exposes only the 6 high-density pure read-only advisor tools
+      (+ ``civ6_novice_advisor`` prompt), ideal for Gemini App Custom Apps & low-turn advising.
+    - ``readonly``: exposes all read-only tools (original read queries + multi-source advisor tools).
+    - ``full``: exposes all tools including gameplay mutations.
+    """
+    env = os.environ if environ is None else environ
+    raw = env.get(ADVISOR_PROFILE_ENV, "").strip().lower()
+    if raw in VALID_ADVISOR_PROFILES:
+        return raw
+    if env_flag(READ_ONLY_ENV, env) or env_flag(ADVISOR_MODE_ENV, env):
+        return "readonly"
+    return "full"
 
 
 def read_only_enabled(environ: Mapping[str, str] | None = None) -> bool:
     """Whether the server runs in strict read-only / advisor mode.
 
-    Enabled when either ``CIV_MCP_READ_ONLY`` or ``CIV_MCP_ADVISOR_MODE`` is
-    set. In this mode, all mutating and destructive tools (unit/city actions,
-    end_turn, save/load, kill/launch, run_lua) are removed from the MCP tool
-    registry so the agent can only inspect game state and give strategic advice.
+    Enabled when ``CIV_MCP_READ_ONLY`` or ``CIV_MCP_ADVISOR_MODE`` is set, or
+    when ``CIV_MCP_ADVISOR_PROFILE`` is ``'readonly'`` or ``'compact'``.
     """
-    return env_flag(READ_ONLY_ENV, environ) or env_flag(ADVISOR_MODE_ENV, environ)
+    return (
+        env_flag(READ_ONLY_ENV, environ)
+        or env_flag(ADVISOR_MODE_ENV, environ)
+        or advisor_profile(environ) in ("readonly", "compact")
+    )
 
 
 def default_log_scope(environ: Mapping[str, str] | None = None) -> str:

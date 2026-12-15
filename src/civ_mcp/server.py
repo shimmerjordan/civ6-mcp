@@ -22,8 +22,15 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from civ_mcp import game_launcher, heartbeat
+from civ_mcp.advisor_tools import (
+    COMPACT_ADVISOR_TOOL_NAMES,
+    TurnAdvisorCache,
+    register_compact_advisor_tools,
+)
+from civ_mcp.auth import Civ6OAuthProvider, build_transport_security
 from civ_mcp.game_over_watchdog import GameOverWatchdog
 from civ_mcp import narrate as nr
+from civ_mcp.prompts import register_advisor_prompts
 from civ_mcp.version import VERSION
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.diary import (
@@ -46,7 +53,11 @@ from civ_mcp.telemetry import (
     TelemetryEmitter,
 )
 from civ_mcp.settings import (
+    ADVISOR_PROFILE_ENV,
     AUTO_RECOVER_ENV,
+    PUBLIC_URL_ENV,
+    TRANSPORT_ENV,
+    advisor_profile,
     auto_recover_enabled,
     env_flag,
     read_only_enabled,
@@ -3450,18 +3461,50 @@ async def _narrate(
     return narrate_fn(data)
 
 
+# Register the 6 compact read-only novice/multiplayer advisor tools + built-in prompt
+_compact_cache = register_compact_advisor_tools(mcp, _get_game)
+register_advisor_prompts(mcp)
+
+
+_COMPACT_INSTRUCTIONS = (
+    "Read-only Civilization VI Novice & Multiplayer Strategic Advisor (compact 6-tool profile). "
+    "All game mutations are strictly disabled — you can NEVER move units, found cities, buy items, or end turns. "
+    "Start with get_turn_briefing() for a single-shot empire snapshot, then call at most 1-2 focused "
+    "read-only tools (get_cities_detail, get_map_advisor_region, get_tech_civic_status, "
+    "get_diplomacy_and_city_states, get_units_and_threats) as needed. "
+    "If a user asks you to perform an in-game action, clearly explain that you only have read-only advisory permissions "
+    "and tell them the exact steps to perform in-game."
+)
+
+
 def apply_server_mode_filters(
     server: MCPServer = mcp,
     environ: Mapping[str, str] | None = None,
+    *,
+    profile: str | None = None,
 ) -> list[str]:
-    """Remove tools disallowed by the current environment configuration.
+    """Remove tools disallowed by the active profile or environment configuration.
 
     Returns the sorted list of removed tool names.
     """
     env = os.environ if environ is None else environ
+    eff_profile = (profile or advisor_profile(env)).strip().lower()
     removed: list[str] = []
 
-    if read_only_enabled(env):
+    if eff_profile == "compact":
+        for tool in list(server._tool_manager.list_tools()):
+            if tool.name not in COMPACT_ADVISOR_TOOL_NAMES:
+                server._tool_manager.remove_tool(tool.name)
+                removed.append(tool.name)
+        lowlevel = getattr(server, "_lowlevel_server", None)
+        if lowlevel is not None:
+            lowlevel.instructions = _COMPACT_INSTRUCTIONS
+        log.info(
+            "Compact read-only Advisor profile enabled — exposing %d tools (removed %d).",
+            len(server._tool_manager.list_tools()),
+            len(removed),
+        )
+    elif eff_profile == "readonly" or read_only_enabled(env):
         for tool in list(server._tool_manager.list_tools()):
             is_ro = bool(tool.annotations and tool.annotations.read_only_hint)
             if not is_ro:
@@ -3471,7 +3514,7 @@ def apply_server_mode_filters(
             "Read-only Civilization VI Strategic Advisor mode (multiplayer-safe, zero-Mod capable). "
             "All mutating and destructive actions are disabled. "
             "MANDATORY TOOL PRIORITY: "
-            "(1) ALWAYS call get_mp_advisor_briefing FIRST — it fuses native CSV turn logs, "
+            "(1) ALWAYS call get_mp_advisor_briefing or get_turn_briefing FIRST — it fuses native CSV turn logs, "
             "decompressed .Civ6Save binary data (all local cities, coordinates, game setup), "
             "tech/civic/policy trees, mid-turn UnitOperations.log roster, city-state envoys, "
             "and live Zero-Mod Lua.log UI events. "
@@ -3497,23 +3540,222 @@ def apply_server_mode_filters(
     return removed
 
 
+def build_streamable_http_app(
+    *,
+    profile: str = "compact",
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    public_url: str | None = None,
+    passcode: str | None = None,
+    enable_auth: bool = True,
+    allow_localhost_redirects: bool = True,
+    allowed_redirect_hosts: set[str] | None = None,
+    stateless_http: bool = False,
+) -> tuple[Any, Civ6OAuthProvider | None, MCPServer]:
+    """Build a Streamable HTTP Starlette ASGI app (``/mcp``) with optional OAuth 2.0.
+
+    Intended for official Gemini App "Connected Apps -> Custom apps" via an
+    on-demand HTTPS tunnel (Tailscale Funnel or Cloudflare Tunnel).
+    """
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    eff_profile = profile.strip().lower()
+    if eff_profile not in ("compact", "readonly"):
+        eff_profile = "compact"
+
+    issuer = (public_url or f"http://{host}:{port}").rstrip("/")
+    oauth_provider: Civ6OAuthProvider | None = None
+    auth_settings = None
+    if enable_auth:
+        oauth_provider = Civ6OAuthProvider(
+            issuer_url=issuer,
+            passcode=passcode,
+            allowed_redirect_hosts=allowed_redirect_hosts,
+            allow_localhost_redirects=allow_localhost_redirects,
+        )
+        auth_settings = oauth_provider.build_auth_settings(resource_path="/mcp")
+
+    http_mcp = MCPServer(
+        "Civilization VI Advisor",
+        instructions=_COMPACT_INSTRUCTIONS,
+        version=VERSION,
+        lifespan=lifespan,
+        auth_server_provider=oauth_provider,
+        auth=auth_settings,
+    )
+    register_compact_advisor_tools(http_mcp, _get_game, TurnAdvisorCache())
+    register_advisor_prompts(http_mcp)
+
+    if eff_profile == "readonly":
+        existing = {t.name for t in http_mcp._tool_manager.list_tools()}
+        for tool in mcp._tool_manager.list_tools():
+            is_ro = bool(tool.annotations and tool.annotations.read_only_hint)
+            if is_ro and tool.name not in existing:
+                http_mcp._tool_manager._tools[tool.name] = tool
+
+    transport_sec = build_transport_security(public_url=public_url, host=host)
+    app = http_mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=stateless_http,
+        transport_security=transport_sec,
+        host=host,
+    )
+
+    async def _health(_request: Any) -> JSONResponse:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "profile": eff_profile,
+                "oauth_enabled": bool(oauth_provider is not None),
+                "tools": sorted(t.name for t in http_mcp._tool_manager.list_tools()),
+            }
+        )
+
+    app.routes.append(Route("/health", endpoint=_health, methods=["GET"]))
+    if oauth_provider is not None:
+        app.routes.extend(oauth_provider.create_login_routes())
+
+    return app, oauth_provider, http_mcp
+
+
+def _configure_logging_and_stdio(*, is_stdio: bool) -> None:
+    """Enforce UTF-8 stdio on Windows and route ALL logs to stderr + rotating log file."""
+    import logging.handlers
+
+    if is_stdio:
+        for stream_name in ("stdin", "stdout", "stderr"):
+            stream = getattr(sys, stream_name, None)
+            if stream is not None and hasattr(stream, "reconfigure"):
+                try:
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
+
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    try:
+        from civ_mcp.sources.paths import get_data_dir
+
+        log_dir = get_data_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fh = logging.handlers.RotatingFileHandler(
+            log_dir / "civ6-mcp.log",
+            maxBytes=2 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handlers.append(fh)
+    except OSError:
+        pass
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=handlers,
+        force=True,
+    )
+
+
 def main():
-    """Entry point for the MCP server."""
+    """Entry point for the MCP server (supports ``--transport stdio | streamable-http``)."""
+    import argparse
     import signal
+    from urllib.parse import urlparse
 
-    logging.basicConfig(level=logging.INFO)
+    parser = argparse.ArgumentParser(
+        prog="civ-mcp",
+        description="Civilization VI MCP Server (stdio & OAuth Streamable HTTP)",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default=os.environ.get(TRANSPORT_ENV, "stdio").strip().lower() or "stdio",
+        help="MCP transport protocol (default: stdio)",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("full", "readonly", "compact"),
+        default=None,
+        help="Tool profile: full, readonly, or compact (6 high-density read-only advisor tools)",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for streamable-http (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port for streamable-http (default: 8765)")
+    parser.add_argument(
+        "--public-url",
+        default=os.environ.get(PUBLIC_URL_ENV, "").strip() or None,
+        help="Public HTTPS base URL (e.g. https://my-pc.tailnet.ts.net) for OAuth metadata & Host whitelist",
+    )
+    parser.add_argument(
+        "--passcode",
+        default=None,
+        help="Strong passcode for OAuth /oauth/login consent page (default: CIV_MCP_OAUTH_PASSCODE or random)",
+    )
+    parser.add_argument(
+        "--no-auth",
+        action="store_true",
+        help="Disable OAuth on local loopback testing ONLY (refused when --public-url is remote)",
+    )
+    parser.add_argument(
+        "--stateless-http",
+        action="store_true",
+        help="Enable stateless Streamable HTTP mode (useful for proxy/stateless debugging)",
+    )
+    args = parser.parse_args()
 
-    # Remap SIGTERM → SIGINT so asyncio's existing SIGINT handler triggers a
-    # graceful shutdown (cancels all tasks → lifespan finally block runs →
-    # conn.disconnect() closes the FireTuner TCP connection cleanly).
-    # Without this, SIGTERM kills the process immediately, leaving the game
-    # with an abrupt TCP RST which can cause it to crash.
-    # SIGTERM is not available on Windows, so skip the remap there.
+    is_stdio = args.transport == "stdio"
+    _configure_logging_and_stdio(is_stdio=is_stdio)
+
     if hasattr(signal, "SIGTERM"):
         signal.signal(
             signal.SIGTERM, lambda sig, frame: os.kill(os.getpid(), signal.SIGINT)
         )
 
-    apply_server_mode_filters(mcp)
+    if is_stdio:
+        if args.profile:
+            os.environ[ADVISOR_PROFILE_ENV] = args.profile
+        apply_server_mode_filters(mcp, profile=args.profile)
+        mcp.run(transport="stdio")
+        return
 
-    mcp.run(transport="stdio")
+    # Streamable HTTP mode: always enforce read-only advisor mode in lifespan!
+    eff_profile = args.profile or "compact"
+    os.environ[ADVISOR_PROFILE_ENV] = eff_profile
+
+    if args.no_auth and args.public_url:
+        pub_host = (urlparse(args.public_url).hostname or "").lower()
+        if pub_host not in ("127.0.0.1", "localhost"):
+            print(
+                "Error: --no-auth is strictly forbidden when exposing a non-localhost --public-url.",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+
+    app, oauth_provider, _ = build_streamable_http_app(
+        profile=eff_profile,
+        host=args.host,
+        port=args.port,
+        public_url=args.public_url,
+        passcode=args.passcode,
+        enable_auth=not args.no_auth,
+        stateless_http=args.stateless_http,
+    )
+
+    endpoint_base = (args.public_url or f"http://{args.host}:{args.port}").rstrip("/")
+    print(
+        f"\n============================================================\n"
+        f"  Civ 6 MCP Advisor (Streamable HTTP | profile={eff_profile})\n"
+        f"  Local Bind : http://{args.host}:{args.port}/mcp\n"
+        f"  MCP URL    : {endpoint_base}/mcp\n"
+        + (
+            f"  OAuth Login: {endpoint_base}/oauth/login\n"
+            f"  Passcode   : {oauth_provider.passcode}\n"
+            f"  Whitelist  : {', '.join(sorted(oauth_provider.allowed_redirect_hosts))}\n"
+            if oauth_provider is not None
+            else "  OAuth      : DISABLED (loopback test mode only)\n"
+        )
+        + "============================================================\n",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
