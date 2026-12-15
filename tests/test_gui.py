@@ -10,14 +10,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from civ_mcp.auth import build_transport_security
 from civ_mcp.gui import config as gui_cfg
 from civ_mcp.gui import storage as gui_storage
-from civ_mcp.gui.http_mcp_manager import (
-    compute_local_mcp_urls,
-    find_free_local_port,
-    get_available_bind_hosts,
-)
 from civ_mcp.gui.pty_session import (
     PtySession,
     build_agy_launch_command,
@@ -249,132 +243,6 @@ class TestGuiServerAndWebSocket:
             assert created[0].closed is True
 
         assert created[-1].closed is True
-
-
-class TestGuiLocalHttpMcpController:
-    def test_sanitize_local_bind_host_and_transport_security(self):
-        # Accepts loopback, LAN IPs, and 0.0.0.0; rejects public URLs/hostnames
-        assert gui_cfg.sanitize_local_bind_host("127.0.0.1") == "127.0.0.1"
-        assert gui_cfg.sanitize_local_bind_host("192.168.1.42") == "192.168.1.42"
-        assert gui_cfg.sanitize_local_bind_host("0.0.0.0") == "0.0.0.0"
-        assert gui_cfg.sanitize_local_bind_host("https://evil.example.com") == "127.0.0.1"
-        assert gui_cfg.sanitize_local_bind_host("public.domain.com") == "127.0.0.1"
-
-        # Settings clamping for local HTTP MCP fields
-        s = gui_cfg.GuiSettings(
-            mcp_profile="compact",
-            read_only=False,  # compact forces read_only=True
-            http_mcp_host="192.168.1.42",
-            http_mcp_port=80,  # clamped to 1024
-            http_mcp_profile="INVALID",  # falls back to compact
-            http_mcp_auth=False,
-        )
-        assert s.read_only is True
-        assert s.mcp_profile == "compact"
-        assert s.http_mcp_host == "192.168.1.42"
-        assert s.http_mcp_port == 1024
-        assert s.http_mcp_profile == "compact"
-
-        # Transport security allows bound LAN IP and its origins
-        sec = build_transport_security(host="192.168.1.42")
-        assert "192.168.1.42:*" in sec.allowed_hosts
-        assert "http://192.168.1.42:*" in sec.allowed_origins
-
-        # Presets and URL computation (default self-signed HTTPS!)
-        presets = get_available_bind_hosts()
-        assert presets[0]["value"] == "127.0.0.1"
-        assert any(p["value"] == "0.0.0.0" for p in presets)
-        urls = compute_local_mcp_urls("192.168.1.42", 8765, tls_mode="self_signed")
-        assert urls["primary_mcp_url"] == "https://192.168.1.42:8765/mcp"
-        assert urls["authorize_url"] == "https://192.168.1.42:8765/authorize"
-        assert urls["token_url"] == "https://192.168.1.42:8765/token"
-        assert urls["is_loopback_only"] is False
-
-    def test_gui_local_https_and_oauth_id_secret_lifecycle(self, tmp_path):
-        """Real end-to-end local HTTPS + static OAuth Client ID/Secret managed by GUI."""
-        state = GuiBackendState(
-            settings_path=tmp_path / "gui.json",
-            data_dir=tmp_path / "data",
-            token="test-secret-token",
-        )
-        app = create_gui_app(state)
-        client = TestClient(app)
-        headers = {"X-Gui-Token": "test-secret-token"}
-        port = find_free_local_port("127.0.0.1", 18765)
-
-        try:
-            # HTML has HTTPS + OAuth ID/Secret controls AND zero built-in Gemini CLI switcher!
-            html = client.get("/").text
-            assert "localHttpMcpCard" in html
-            assert "httpClientIdInput" in html
-            assert "httpClientSecretInput" in html
-            assert "httpTlsModeSel" in html
-            assert "provGemBtn" not in html
-            assert "cliProviderSel" not in html
-            assert "delegate_gemini" not in html
-
-            # Regenerate OAuth credentials endpoint creates fresh persisted credentials
-            regen = client.post("/api/http-mcp/regenerate-oauth", headers=headers)
-            assert regen.status_code == 200
-            cid = regen.json()["settings"]["http_mcp_client_id"]
-            csec = regen.json()["settings"]["http_mcp_client_secret"]
-            assert cid.startswith("civ6-advisor-")
-            assert len(csec) >= 20
-
-            # 1. Start in native local HTTPS + OAuth Client ID/Secret mode (no public exposure!)
-            start_res = client.post(
-                "/api/http-mcp/start",
-                headers=headers,
-                json={
-                    "http_mcp_tls_mode": "self_signed",
-                    "http_mcp_host": "127.0.0.1",
-                    "http_mcp_port": port,
-                    "http_mcp_profile": "compact",
-                    "http_mcp_auth": True,
-                    "http_mcp_client_id": "civ6-my-client",
-                    "http_mcp_client_secret": "MySuperSecret!999",
-                    "http_mcp_passcode": "LocalPass!2026",
-                },
-            )
-            assert start_res.status_code == 200
-            st = start_res.json()
-            assert st["ok"] is True, st
-            assert st["running"] is True
-            assert st["primary_mcp_url"] == f"https://127.0.0.1:{port}/mcp"
-            assert st["client_id"] == "civ6-my-client"
-            assert st["client_secret"] == "MySuperSecret!999"
-            assert st["tool_count"] == 6
-            assert (tmp_path / "data" / "certs" / "local-mcp.crt").exists()
-
-            # 2. Active probe over native HTTPS verifies metadata=200, unauth /mcp=401, and /authorize->login
-            probe_res = client.post("/api/http-mcp/test", headers=headers)
-            assert probe_res.status_code == 200
-            assert probe_res.json()["ok"] is True, probe_res.json()
-
-            # 3. Restart in plain local HTTP direct mode (no auth) and verify JSON-RPC tools/list
-            restart_res = client.post(
-                "/api/http-mcp/restart",
-                headers=headers,
-                json={
-                    "http_mcp_tls_mode": "http",
-                    "http_mcp_host": "127.0.0.1",
-                    "http_mcp_port": port,
-                    "http_mcp_profile": "compact",
-                    "http_mcp_auth": False,
-                },
-            )
-            assert restart_res.status_code == 200
-            assert restart_res.json()["ok"] is True, restart_res.json()
-            probe2 = client.post("/api/http-mcp/test", headers=headers).json()
-            assert probe2["ok"] is True, probe2
-            assert "get_turn_briefing" in probe2["tools"]
-
-            # 4. Stop cleanly terminates process
-            stop_res = client.post("/api/http-mcp/stop", headers=headers)
-            assert stop_res.status_code == 200
-            assert stop_res.json()["running"] is False
-        finally:
-            state.close_all_sessions()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ConPTY smoke test")

@@ -58,8 +58,6 @@ DATA_DIR_ENV = "CIV_MCP_DATA_DIR"
 TARGET_TURN_ENV = "CIV_MCP_TARGET_TURN"
 MATCH_ID_ENV = "CIV_MCP_MATCH_ID"
 ADVISOR_PROFILE_ENV = "CIV_MCP_ADVISOR_PROFILE"
-TRANSPORT_ENV = "CIV_MCP_TRANSPORT"
-PUBLIC_URL_ENV = "CIV_MCP_PUBLIC_URL"
 
 VALID_LOG_SCOPES = frozenset({"fair", "self", "all"})
 VALID_ADVISOR_PROFILES = frozenset({"full", "readonly", "compact"})
@@ -69,7 +67,7 @@ def advisor_profile(environ: Mapping[str, str] | None = None) -> str:
     """Resolve active server tool profile: ``'full'`` | ``'readonly'`` | ``'compact'``.
 
     - ``compact``: exposes only the 6 high-density pure read-only advisor tools
-      (+ ``civ6_novice_advisor`` prompt), ideal for Gemini App Custom Apps & low-turn advising.
+      (+ ``civ6_novice_advisor`` prompt), ideal for low-turn local stdio advising.
     - ``readonly``: exposes all read-only tools (original read queries + multi-source advisor tools).
     - ``full``: exposes all tools including gameplay mutations.
     """

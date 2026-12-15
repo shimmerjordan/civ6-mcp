@@ -263,16 +263,6 @@ def main() -> None:
 
     threading.Thread(target=_apply_initial_prefs_delayed, daemon=True).start()
 
-    if state.settings.http_mcp_auto_start:
-        def _auto_start_http_mcp() -> None:
-            try:
-                res = state.http_mcp.start(state.settings, data_dir=state.data_dir)
-                log.info("Auto-start local HTTP MCP: %s", res.get("message"))
-            except Exception as exc:
-                log.warning("Auto-start local HTTP MCP failed: %s", exc)
-
-        threading.Thread(target=_auto_start_http_mcp, daemon=True).start()
-
     def _on_closing() -> None:
         try:
             size = _get_win32_window_size(bridge.resolve_hwnd())

@@ -27,12 +27,6 @@ from civ_mcp.advisor_tools import (
     TurnAdvisorCache,
     register_compact_advisor_tools,
 )
-from civ_mcp.auth import (
-    BasicAuthToPostFormMiddleware,
-    Civ6OAuthProvider,
-    build_transport_security,
-    ensure_local_tls_cert,
-)
 from civ_mcp.game_over_watchdog import GameOverWatchdog
 from civ_mcp import narrate as nr
 from civ_mcp.prompts import register_advisor_prompts
@@ -60,8 +54,6 @@ from civ_mcp.telemetry import (
 from civ_mcp.settings import (
     ADVISOR_PROFILE_ENV,
     AUTO_RECOVER_ENV,
-    PUBLIC_URL_ENV,
-    TRANSPORT_ENV,
     advisor_profile,
     auto_recover_enabled,
     env_flag,
@@ -3503,155 +3495,17 @@ def apply_server_mode_filters(
     return removed
 
 
-def build_streamable_http_app(
-    *,
-    profile: str = "compact",
-    host: str = "127.0.0.1",
-    port: int = 8765,
-    scheme: str = "http",
-    public_url: str | None = None,
-    passcode: str | None = None,
-    client_id: str | None = None,
-    client_secret: str | None = None,
-    enable_auth: bool = True,
-    allow_localhost_redirects: bool = True,
-    allowed_redirect_hosts: set[str] | None = None,
-    stateless_http: bool = False,
-) -> tuple[Any, Civ6OAuthProvider | None, MCPServer]:
-    """Build a Streamable HTTP Starlette ASGI app (``/mcp``) with optional OAuth 2.0.
-
-    Supports both local/LAN HTTPS (self-signed TLS) and public HTTPS tunnels,
-    with pre-registered OAuth ``client_id`` + ``client_secret`` as well as RFC 7591 DCR.
-    """
-    from starlette.responses import JSONResponse
-    from starlette.routing import Route
-
-    eff_profile = profile.strip().lower()
-    if eff_profile not in ("compact", "readonly"):
-        eff_profile = "compact"
-
-    eff_scheme = "https" if scheme.strip().lower() == "https" else "http"
-    connect_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-    issuer = (public_url or f"{eff_scheme}://{connect_host}:{port}").rstrip("/")
-    oauth_provider: Civ6OAuthProvider | None = None
-    auth_settings = None
-    if enable_auth:
-        oauth_provider = Civ6OAuthProvider(
-            issuer_url=issuer,
-            passcode=passcode,
-            client_id=client_id,
-            client_secret=client_secret,
-            allowed_redirect_hosts=allowed_redirect_hosts,
-            allow_localhost_redirects=allow_localhost_redirects,
-        )
-        auth_settings = oauth_provider.build_auth_settings(resource_path="/mcp")
-
-    http_mcp = MCPServer(
-        "Civilization VI Advisor",
-        instructions=_COMPACT_INSTRUCTIONS,
-        version=VERSION,
-        lifespan=lifespan,
-        auth_server_provider=oauth_provider,
-        auth=auth_settings,
-    )
-    register_compact_advisor_tools(http_mcp, _get_game, TurnAdvisorCache())
-    register_advisor_prompts(http_mcp)
-
-    if eff_profile == "readonly":
-        existing = {t.name for t in http_mcp._tool_manager.list_tools()}
-        for tool in mcp._tool_manager.list_tools():
-            is_ro = bool(tool.annotations and tool.annotations.read_only_hint)
-            if is_ro and tool.name not in existing:
-                http_mcp._tool_manager._tools[tool.name] = tool
-
-    transport_sec = build_transport_security(public_url=public_url, host=host)
-    app = http_mcp.streamable_http_app(
-        streamable_http_path="/mcp",
-        stateless_http=stateless_http,
-        transport_security=transport_sec,
-        host=host,
-    )
-
-    async def _health(_request: Any) -> JSONResponse:
-        return JSONResponse(
-            {
-                "status": "ok",
-                "profile": eff_profile,
-                "scheme": "https" if issuer.startswith("https://") else "http",
-                "host": host,
-                "port": port,
-                "mcp_url": f"{issuer}/mcp",
-                "oauth_enabled": bool(oauth_provider is not None),
-                "client_id": oauth_provider.static_client_id if oauth_provider is not None else None,
-                "tools": sorted(t.name for t in http_mcp._tool_manager.list_tools()),
-            }
-        )
-
-    app.routes.append(Route("/health", endpoint=_health, methods=["GET"]))
-    if oauth_provider is not None:
-        from starlette.middleware.cors import CORSMiddleware
-
-        app.routes.extend(oauth_provider.create_login_routes())
-
-        # Also expose RFC 9728 root alias `/.well-known/oauth-protected-resource`
-        # alongside `/.well-known/oauth-protected-resource/mcp` for clients that
-        # probe the root metadata path directly.
-        async def _prm_root(_request: Any) -> JSONResponse:
-            return JSONResponse(
-                {
-                    "resource": f"{issuer}/mcp",
-                    "authorization_servers": [f"{issuer}/"],
-                    "scopes_supported": ["civ6:read"],
-                    "bearer_methods_supported": ["header"],
-                }
-            )
-
-        app.routes.append(
-            Route(
-                "/.well-known/oauth-protected-resource",
-                endpoint=_prm_root,
-                methods=["GET", "OPTIONS"],
-            )
-        )
-        app.add_middleware(
-            BasicAuthToPostFormMiddleware,
-            static_client_id=oauth_provider.static_client_id,
-        )
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(transport_sec.allowed_origins or []),
-            allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$|^https://(gemini|aistudio)\.google\.com$",
-            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-            allow_headers=["*"],
-            expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version", "WWW-Authenticate"],
-        )
-    else:
-        from starlette.middleware.cors import CORSMiddleware
-
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(transport_sec.allowed_origins or []),
-            allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\]|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$|^https://(gemini|aistudio)\.google\.com$",
-            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-            allow_headers=["*"],
-            expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
-        )
-
-    return app, oauth_provider, http_mcp
-
-
-def _configure_logging_and_stdio(*, is_stdio: bool) -> None:
+def _configure_logging_and_stdio() -> None:
     """Enforce UTF-8 stdio on Windows and route ALL logs to stderr + rotating log file."""
     import logging.handlers
 
-    if is_stdio:
-        for stream_name in ("stdin", "stdout", "stderr"):
-            stream = getattr(sys, stream_name, None)
-            if stream is not None and hasattr(stream, "reconfigure"):
-                try:
-                    stream.reconfigure(encoding="utf-8", errors="replace")
-                except Exception:
-                    pass
+    for stream_name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
     try:
@@ -3678,20 +3532,13 @@ def _configure_logging_and_stdio(*, is_stdio: bool) -> None:
 
 
 def main():
-    """Entry point for the MCP server (supports ``--transport stdio | streamable-http``)."""
+    """Entry point for the local stdio MCP server."""
     import argparse
     import signal
-    from urllib.parse import urlparse
 
     parser = argparse.ArgumentParser(
         prog="civ-mcp",
-        description="Civilization VI MCP Server (stdio & OAuth Streamable HTTP)",
-    )
-    parser.add_argument(
-        "--transport",
-        choices=("stdio", "streamable-http"),
-        default=os.environ.get(TRANSPORT_ENV, "stdio").strip().lower() or "stdio",
-        help="MCP transport protocol (default: stdio)",
+        description="Civilization VI Local stdio MCP Server",
     )
     parser.add_argument(
         "--profile",
@@ -3699,137 +3546,16 @@ def main():
         default=None,
         help="Tool profile: full, readonly, or compact (6 high-density read-only advisor tools)",
     )
-    parser.add_argument("--host", default="127.0.0.1", help="Bind host for streamable-http (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port for streamable-http (default: 8765)")
-    parser.add_argument(
-        "--public-url",
-        default=os.environ.get(PUBLIC_URL_ENV, "").strip() or None,
-        help="Public HTTPS base URL (e.g. https://my-pc.tailnet.ts.net) for OAuth metadata & Host whitelist",
-    )
-    parser.add_argument(
-        "--passcode",
-        default=None,
-        help="Strong passcode for OAuth /oauth/login consent page (default: CIV_MCP_OAUTH_PASSCODE or random)",
-    )
-    parser.add_argument(
-        "--client-id",
-        default=None,
-        help="Static pre-registered OAuth Client ID (default: CIV_MCP_OAUTH_CLIENT_ID or auto-generated)",
-    )
-    parser.add_argument(
-        "--client-secret",
-        default=None,
-        help="Static pre-registered OAuth Client Secret (default: CIV_MCP_OAUTH_CLIENT_SECRET or auto-generated)",
-    )
-    parser.add_argument(
-        "--ssl-self-signed",
-        action="store_true",
-        help="Serve native local/LAN HTTPS using an auto-generated self-signed TLS certificate",
-    )
-    parser.add_argument(
-        "--ssl-certfile",
-        default=None,
-        help="Path to PEM TLS certificate file for native HTTPS",
-    )
-    parser.add_argument(
-        "--ssl-keyfile",
-        default=None,
-        help="Path to PEM TLS private key file for native HTTPS",
-    )
-    parser.add_argument(
-        "--no-auth",
-        action="store_true",
-        help="Disable OAuth on local loopback testing ONLY (refused when --public-url is remote)",
-    )
-    parser.add_argument(
-        "--stateless-http",
-        action="store_true",
-        help="Enable stateless Streamable HTTP mode (useful for proxy/stateless debugging)",
-    )
     args = parser.parse_args()
 
-    is_stdio = args.transport == "stdio"
-    _configure_logging_and_stdio(is_stdio=is_stdio)
+    _configure_logging_and_stdio()
 
     if hasattr(signal, "SIGTERM"):
         signal.signal(
             signal.SIGTERM, lambda sig, frame: os.kill(os.getpid(), signal.SIGINT)
         )
 
-    if is_stdio:
-        if args.profile:
-            os.environ[ADVISOR_PROFILE_ENV] = args.profile
-        apply_server_mode_filters(mcp, profile=args.profile)
-        mcp.run(transport="stdio")
-        return
-
-    # Streamable HTTP mode: always enforce read-only advisor mode in lifespan!
-    eff_profile = args.profile or "compact"
-    os.environ[ADVISOR_PROFILE_ENV] = eff_profile
-
-    if args.no_auth and args.public_url:
-        pub_host = (urlparse(args.public_url).hostname or "").lower()
-        if pub_host not in ("127.0.0.1", "localhost"):
-            print(
-                "Error: --no-auth is strictly forbidden when exposing a non-localhost --public-url.",
-                file=sys.stderr,
-            )
-            raise SystemExit(2)
-
-    ssl_certfile: str | None = args.ssl_certfile
-    ssl_keyfile: str | None = args.ssl_keyfile
-    if args.ssl_self_signed and not (ssl_certfile and ssl_keyfile):
-        from civ_mcp.sources.paths import get_data_dir
-
-        cert_p, key_p = ensure_local_tls_cert(
-            get_data_dir() / "certs",
-            extra_ips=[args.host],
-        )
-        ssl_certfile = str(cert_p)
-        ssl_keyfile = str(key_p)
-
-    local_scheme = "https" if (ssl_certfile and ssl_keyfile) else "http"
-
-    app, oauth_provider, _ = build_streamable_http_app(
-        profile=eff_profile,
-        host=args.host,
-        port=args.port,
-        scheme=local_scheme,
-        public_url=args.public_url,
-        passcode=args.passcode,
-        client_id=args.client_id,
-        client_secret=args.client_secret,
-        enable_auth=not args.no_auth,
-        stateless_http=args.stateless_http,
-    )
-
-    connect_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
-    endpoint_base = (args.public_url or f"{local_scheme}://{connect_host}:{args.port}").rstrip("/")
-    print(
-        f"\n============================================================\n"
-        f"  Civ 6 MCP Advisor (Streamable HTTP | profile={eff_profile})\n"
-        f"  Local Bind   : {local_scheme}://{args.host}:{args.port}/mcp\n"
-        f"  MCP URL      : {endpoint_base}/mcp\n"
-        + (f"  TLS Cert     : {ssl_certfile}\n" if ssl_certfile else "")
-        + (
-            f"  OAuth Login  : {endpoint_base}/oauth/login\n"
-            f"  Client ID    : {oauth_provider.static_client_id}\n"
-            f"  Client Secret: {oauth_provider.static_client_secret}\n"
-            f"  Passcode     : {oauth_provider.passcode}\n"
-            f"  Whitelist    : {', '.join(sorted(oauth_provider.allowed_redirect_hosts))}\n"
-            if oauth_provider is not None
-            else "  OAuth        : DISABLED (local test mode only)\n"
-        )
-        + "============================================================\n",
-        file=sys.stderr,
-        flush=True,
-    )
-
-    uvicorn.run(
-        app,
-        host=args.host,
-        port=args.port,
-        log_level="info",
-        ssl_certfile=ssl_certfile,
-        ssl_keyfile=ssl_keyfile,
-    )
+    if args.profile:
+        os.environ[ADVISOR_PROFILE_ENV] = args.profile
+    apply_server_mode_filters(mcp, profile=args.profile)
+    mcp.run(transport="stdio")

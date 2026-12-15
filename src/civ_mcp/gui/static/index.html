@@ -385,59 +385,6 @@
     .seg-btn:hover { color: var(--text); }
     .seg-btn.active { background: var(--gold-soft); color: var(--gold); }
     .seg-btn.active-gem { background: var(--accent-soft); color: #8cc6ff; }
-    .badge-http-on {
-      background: rgba(82, 209, 140, 0.16);
-      color: var(--green);
-      border: 1px solid rgba(82, 209, 140, 0.45);
-      cursor: pointer;
-    }
-    .badge-http-off {
-      background: rgba(139, 155, 176, 0.12);
-      color: var(--muted);
-      border: 1px solid var(--border);
-      cursor: pointer;
-    }
-    .url-box {
-      background: #0b1018;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .url-box.live { border-color: rgba(82, 209, 140, 0.45); }
-    .url-line {
-      font-family: "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      color: #8cc6ff;
-      word-break: break-all;
-      user-select: all;
-    }
-    .log-pre {
-      margin: 4px 0 0;
-      padding: 6px 7px;
-      background: #0a0e15;
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      font-family: "Cascadia Mono", Consolas, monospace;
-      font-size: 10px;
-      line-height: 1.38;
-      color: #b8c7da;
-      max-height: 150px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      word-break: break-all;
-    }
-    .warn-note {
-      font-size: 11px;
-      color: var(--amber);
-      background: rgba(229, 192, 123, 0.10);
-      border: 1px solid rgba(229, 192, 123, 0.35);
-      border-radius: 5px;
-      padding: 5px 7px;
-      line-height: 1.4;
-    }
   </style>
 </head>
 <body>
@@ -446,7 +393,6 @@
       <div class="brand">🏛️ Civ6 Advisor</div>
       <span id="modeBadge" class="badge badge-ro">只读顾问</span>
       <span id="turnBadge" class="badge badge-turn">T?</span>
-      <span id="httpMcpBadge" class="badge badge-http-off" title="点击打开外部 MCP HTTPS / OAuth 服务配置">🔒 MCP 未启</span>
 
       <div class="spacer"></div>
 
@@ -599,155 +545,6 @@
 
         <!-- TAB 4: SETTINGS & SELF-MANAGED STORAGE -->
         <section id="tab-settings" class="tab-pane">
-          <div class="card" id="localHttpMcpCard">
-            <div class="card-title">
-              <span>🔒 外部应用 MCP 服务（HTTPS + OAuth ID/秘钥）</span>
-              <div class="row-left">
-                <span id="httpStatusPill" class="badge badge-http-off" style="font-size:10px;">已停止</span>
-                <button id="refreshHttpMcpBtn" class="btn sm" title="刷新外部 MCP 服务状态">刷新</button>
-              </div>
-            </div>
-
-            <div class="item-meta">供外部 Gemini 等支持远程/HTTPS Streamable HTTP + OAuth 2.0 的应用直接挂载只读军师工具。</div>
-
-            <div class="field">
-              <label for="httpTlsModeSel">HTTPS 协议与访问范围</label>
-              <select id="httpTlsModeSel">
-                <option value="self_signed">🔒 本地 HTTPS（自签名证书 · 本机/局域网 IP，不暴露公网）</option>
-                <option value="public_https">🌍 公网 HTTPS 域名（官方云端 Gemini 必填 · 配合 Tailscale Funnel）</option>
-                <option value="http">🔓 本地 HTTP（仅本机/局域网调试 · 无 TLS）</option>
-              </select>
-            </div>
-
-            <div id="httpPublicUrlWrap" class="field" style="display:none;">
-              <label for="httpPublicUrlInput">公网 HTTPS 域名（如 https://你的节点.ts.net，不含 /mcp）</label>
-              <div class="row" style="gap:4px;">
-                <input id="httpPublicUrlInput" type="text" placeholder="https://my-pc.tailnet.ts.net" />
-                <button id="httpFillTsBtn" class="btn sm" type="button" style="display:none;" title="填入自动检测到的本机 Tailscale 域名">填 Tailscale</button>
-              </div>
-              <div class="item-meta">💡 Google 云端 Gemini 无法直连 127.0.0.1；打游戏时另开终端运行 <code>tailscale funnel &lt;端口&gt;</code>，打完 Ctrl+C 即关。</div>
-            </div>
-
-            <div class="field">
-              <label for="httpHostPresetSel">本机监听 IP（快捷选择本机网卡）</label>
-              <select id="httpHostPresetSel">
-                <option value="127.0.0.1">127.0.0.1（仅本机回环 · 推荐）</option>
-              </select>
-            </div>
-
-            <div class="row">
-              <div class="field" style="flex: 1.4;">
-                <label for="httpHostInput">绑定 IP 地址</label>
-                <input id="httpHostInput" type="text" value="127.0.0.1" placeholder="127.0.0.1 或局域网 IP" />
-              </div>
-              <div class="field" style="flex: 0.9;">
-                <label for="httpPortInput">端口号</label>
-                <div class="row" style="gap:4px;">
-                  <input id="httpPortInput" type="number" min="1024" max="65535" value="8765" />
-                  <button id="httpFreePortBtn" class="btn sm" type="button" title="自动检测一个可用空闲端口">查空闲</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="httpProfileSel">暴露工具集（始终纯只读 · 联机安全）</label>
-              <select id="httpProfileSel">
-                <option value="compact">compact — 精简 6 军师工具（推荐 · 省 Token + 回合缓存）</option>
-                <option value="readonly">readonly — 完整 50 只读顾问工具（含存档深解包/截屏）</option>
-              </select>
-            </div>
-
-            <label class="check-row" title="外部应用要求 OAuth Client ID 与 Secret 时必须开启（公网模式强制开启）">
-              <span>启用 OAuth 2.0（Client ID + Secret + 口令授权）</span>
-              <input id="httpAuthChk" type="checkbox" checked />
-            </label>
-
-            <div id="httpOauthFieldsWrap" style="display:flex;flex-direction:column;gap:6px;">
-              <div class="field">
-                <div class="row">
-                  <label for="httpClientIdInput">OAuth Client ID（填入外部应用的 OAuth ID）</label>
-                  <button id="httpCopyCidBtn" class="btn sm" type="button">复制 ID</button>
-                </div>
-                <input id="httpClientIdInput" type="text" placeholder="自动生成，如 civ6-advisor-xxxxxx" />
-              </div>
-
-              <div class="field">
-                <div class="row">
-                  <label for="httpClientSecretInput">OAuth Client Secret（填入外部应用的 OAuth 秘钥）</label>
-                  <button id="httpCopySecretBtn" class="btn sm" type="button">复制秘钥</button>
-                </div>
-                <input id="httpClientSecretInput" type="text" placeholder="自动生成高强度随机秘钥" />
-              </div>
-
-              <div class="field">
-                <div class="row">
-                  <label for="httpPasscodeInput">浏览器授权确认口令（跳转 /oauth/login 页时输入）</label>
-                  <button id="httpCopyPassBtn" class="btn sm" type="button">复制口令</button>
-                </div>
-                <input id="httpPasscodeInput" type="text" placeholder="自动生成防爆破口令（错 5 次锁 15 分钟）" />
-              </div>
-
-              <div class="field">
-                <label for="httpRedirectHostsInput">额外允许的 OAuth 回调域名（可选，逗号分隔）</label>
-                <input id="httpRedirectHostsInput" type="text" placeholder="默认已放行 oauth-redirect.googleusercontent.com, gemini.google.com, localhost" />
-              </div>
-
-              <div class="row">
-                <button id="httpRegenOauthBtn" class="btn sm" type="button" style="flex:1;">🎲 重新生成 ID / 秘钥 / 口令</button>
-                <button id="httpOpenCertsBtn" class="btn sm" type="button" data-open-folder="certs" title="打开本地 HTTPS 自签名证书目录 (local-mcp.crt)">📂 证书目录</button>
-              </div>
-            </div>
-
-            <div id="httpSelfSignedNote" class="warn-note" style="display:none;">
-              🔒 本地 HTTPS 使用自动生成的自签名证书（仅内网，不暴露公网）。如使用<strong>本地客户端</strong>可按需信任 <code>local-mcp.crt</code>；如使用 <strong>Google 官方云端 Gemini App</strong>，Google 云端无法访问本地 IP，请上方切换为「🌍 公网 HTTPS 域名」。
-            </div>
-
-            <div id="httpLanWarn" class="warn-note" style="display:none;">
-              ⚠️ 当前绑定非回环 IP 且未开启 OAuth：同局域网设备可直接只读访问该端口（不涉及公网）。建议开启上方 OAuth 保护。
-            </div>
-
-            <label class="check-row">
-              <span>打开 GUI 时自动启动外部 MCP 服务</span>
-              <input id="httpAutoStartChk" type="checkbox" />
-            </label>
-
-            <label class="check-row" title="部分简易 HTTP MCP 客户端不维护 Mcp-Session-Id 时可开启">
-              <span>无状态 HTTP 模式 (--stateless-http)</span>
-              <input id="httpStatelessChk" type="checkbox" />
-            </label>
-
-            <div class="row">
-              <button id="httpStartBtn" class="btn primary" style="flex: 1.4;">▶ 保存并启动</button>
-              <button id="httpStopBtn" class="btn danger" style="flex: 0.7;" disabled>⏹ 停止</button>
-              <button id="httpTestBtn" class="btn" style="flex: 0.9;" disabled>🩺 测连通</button>
-            </div>
-
-            <div id="httpEndpointBox" class="url-box">
-              <div class="row">
-                <span id="httpEndpointTitle" class="item-meta">外部应用填写清单（启动后生效）：</span>
-                <span id="httpMetaInfo" class="item-meta"></span>
-              </div>
-              <div id="httpUrlList">
-                <div class="url-line">https://127.0.0.1:8765/mcp</div>
-              </div>
-              <div id="httpErrLine" class="item-meta" style="color:var(--red);display:none;"></div>
-              <div class="row" style="margin-top:3px;">
-                <button id="httpCopyUrlBtn" class="btn sm" style="flex:1;" type="button">📋 复制 URL</button>
-                <button id="httpCopySummaryBtn" class="btn sm" style="flex:1;" type="button">📋 复制全套配置</button>
-                <button id="httpCopyJsonBtn" class="btn sm" style="flex:1;" type="button">📋 客户端 JSON</button>
-              </div>
-              <details class="save-group" style="margin-top:3px;">
-                <summary><span>高级 OAuth 端点（若客户端未自动发现）</span></summary>
-                <div id="httpOauthUrlsBox" class="item-meta" style="margin-top:4px;line-height:1.5;word-break:break-all;"></div>
-              </details>
-            </div>
-
-            <details id="httpLogsDetails" class="save-group">
-              <summary><span>查看 MCP 服务运行日志</span><span id="httpLogCount" class="item-meta">0 行</span></summary>
-              <pre id="httpLogsPre" class="log-pre">（服务启动后显示实时日志与回合缓存命中记录）</pre>
-            </details>
-          </div>
-
           <div class="card">
             <div class="card-title"><span>联机与 agy stdio MCP 设置</span></div>
 
@@ -759,7 +556,7 @@
             <div class="field">
               <label for="mcpProfileSel">stdio 工具集档位 (CIV_MCP_PROFILE)</label>
               <select id="mcpProfileSel">
-                <option value="readonly">readonly — 完整只读顾问（50 工具 · 存档解包/截屏）</option>
+                <option value="readonly">readonly — 完整只读顾问（49 工具 · 存档解包/截屏）</option>
                 <option value="compact">compact — 精简 6 军师工具（低 Token + 回合缓存）</option>
                 <option value="full">full — 完整控制（含写操作 · 仅单人局）</option>
               </select>
@@ -874,7 +671,6 @@
     const apiHeaders = { "Content-Type": "application/json", "X-Gui-Token": GUI_TOKEN };
 
     let currentSettings = {};
-    let httpMcpState = null;
     let activeContext = { match_id: "live", target_turn: null };
     let activeTurns = [];
     let cachedMatches = { live: {}, archived: [], save_groups: [] };
@@ -960,7 +756,7 @@
       document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
       if (tabName === "matches") loadMatches();
       if (tabName === "sessions") loadConversations();
-      if (tabName === "settings") { loadStorage(); loadHttpMcpStatus(); }
+      if (tabName === "settings") loadStorage();
     }
 
     /* ---------------- Settings UI ---------------- */
@@ -980,20 +776,6 @@
       $("mcpProfileSel").value = s.mcp_profile || (s.read_only ? "readonly" : "full");
       $("modeBadge").textContent = s.read_only ? "只读顾问" : "完整控制";
       $("modeBadge").className = s.read_only ? "badge badge-ro" : "badge badge-full";
-
-      $("httpTlsModeSel").value = s.http_mcp_tls_mode || "self_signed";
-      $("httpHostInput").value = s.http_mcp_host || "127.0.0.1";
-      $("httpPortInput").value = String(s.http_mcp_port || 8765);
-      $("httpPublicUrlInput").value = s.http_mcp_public_url || "";
-      $("httpProfileSel").value = s.http_mcp_profile || "compact";
-      $("httpAuthChk").checked = s.http_mcp_auth !== undefined ? !!s.http_mcp_auth : true;
-      $("httpClientIdInput").value = s.http_mcp_client_id || "";
-      $("httpClientSecretInput").value = s.http_mcp_client_secret || "";
-      $("httpPasscodeInput").value = s.http_mcp_passcode || "";
-      $("httpRedirectHostsInput").value = s.http_mcp_redirect_hosts || "";
-      $("httpAutoStartChk").checked = !!s.http_mcp_auto_start;
-      $("httpStatelessChk").checked = !!s.http_mcp_stateless;
-      syncHttpFormDerivedUI();
 
       $("logScopeSel").value = s.log_scope || "fair";
       $("localPlayerInput").value = s.local_player || "";
@@ -1018,160 +800,8 @@
     async function savePartial(patch, syncMcp = false) {
       const data = await apiPost("/api/config", { ...patch, sync_mcp: syncMcp });
       applySettingsToUI(data.settings);
-      if (data.http_mcp) renderHttpMcpStatus(data.http_mcp);
       if (syncMcp && data.sync_message) showToast(data.sync_message, 3400);
       return data;
-    }
-
-    /* ---------------- External HTTPS / OAuth MCP Panel ---------------- */
-    function isLoopbackHost(h) {
-      const v = String(h || "").trim().toLowerCase();
-      return !v || v === "127.0.0.1" || v === "localhost" || v === "::1";
-    }
-
-    function syncHttpFormDerivedUI() {
-      const mode = $("httpTlsModeSel").value || "self_signed";
-      const host = ($("httpHostInput").value || "127.0.0.1").trim();
-      if (mode === "public_https" && !$("httpAuthChk").checked) {
-        $("httpAuthChk").checked = true;
-      }
-      const authOn = $("httpAuthChk").checked;
-      $("httpPublicUrlWrap").style.display = mode === "public_https" ? "flex" : "none";
-      $("httpOauthFieldsWrap").style.display = authOn ? "flex" : "none";
-      $("httpOpenCertsBtn").style.display = mode === "self_signed" ? "inline-flex" : "none";
-      $("httpSelfSignedNote").style.display = mode === "self_signed" ? "block" : "none";
-      $("httpLanWarn").style.display = mode !== "public_https" && !isLoopbackHost(host) && !authOn ? "block" : "none";
-      const presetSel = $("httpHostPresetSel");
-      const matched = Array.from(presetSel.options).some((o) => o.value === host);
-      presetSel.value = matched ? host : "__custom__";
-    }
-
-    function collectHttpMcpPayload() {
-      const portNum = Math.max(1024, Math.min(65535, Number($("httpPortInput").value) || 8765));
-      return {
-        http_mcp_tls_mode: $("httpTlsModeSel").value || "self_signed",
-        http_mcp_host: ($("httpHostInput").value || "127.0.0.1").trim() || "127.0.0.1",
-        http_mcp_port: portNum,
-        http_mcp_public_url: ($("httpPublicUrlInput").value || "").trim(),
-        http_mcp_profile: $("httpProfileSel").value || "compact",
-        http_mcp_auth: $("httpAuthChk").checked,
-        http_mcp_client_id: ($("httpClientIdInput").value || "").trim(),
-        http_mcp_client_secret: ($("httpClientSecretInput").value || "").trim(),
-        http_mcp_passcode: ($("httpPasscodeInput").value || "").trim(),
-        http_mcp_redirect_hosts: ($("httpRedirectHostsInput").value || "").trim(),
-        http_mcp_auto_start: $("httpAutoStartChk").checked,
-        http_mcp_stateless: $("httpStatelessChk").checked,
-      };
-    }
-
-    function renderHttpMcpStatus(st) {
-      if (!st) return;
-      httpMcpState = st;
-
-      const tsBtn = $("httpFillTsBtn");
-      if (st.detected_tailscale_url) {
-        tsBtn.style.display = "inline-flex";
-        tsBtn.title = `填入检测到的本机 Tailscale 域名：${st.detected_tailscale_url}`;
-      } else {
-        tsBtn.style.display = "none";
-      }
-
-      // Populate local NIC IP dropdown presets without overwriting user input
-      const sel = $("httpHostPresetSel");
-      const curHost = ($("httpHostInput").value || st.host || "127.0.0.1").trim();
-      const hosts = st.available_hosts || [{ value: "127.0.0.1", label: "127.0.0.1（仅本机回环 · 推荐）" }];
-      sel.innerHTML = "";
-      for (const item of hosts) {
-        const opt = document.createElement("option");
-        opt.value = item.value;
-        opt.textContent = item.label;
-        sel.appendChild(opt);
-      }
-      const customOpt = document.createElement("option");
-      customOpt.value = "__custom__";
-      customOpt.textContent = "✏️ 自定义本地/内网 IP...";
-      sel.appendChild(customOpt);
-      sel.value = hosts.some((h) => h.value === curHost) ? curHost : "__custom__";
-
-      const running = !!st.running;
-      const topBadge = $("httpMcpBadge");
-      const cardPill = $("httpStatusPill");
-      const protoLbl = (st.primary_mcp_url || "").startsWith("https://") ? "HTTPS" : "HTTP";
-      if (running) {
-        topBadge.className = "badge badge-http-on";
-        topBadge.textContent = `🔒 ${protoLbl} :${st.port}`;
-        topBadge.title = `外部 MCP 运行中：${st.primary_mcp_url}（点击管理）`;
-        cardPill.className = "badge badge-http-on";
-        cardPill.textContent = st.config_dirty ? `运行中 (待重启)` : `运行中 · ${st.tool_count || 0} 工具`;
-      } else {
-        topBadge.className = "badge badge-http-off";
-        topBadge.textContent = "🔒 MCP 未启";
-        topBadge.title = "点击打开外部 MCP HTTPS / OAuth 服务配置";
-        cardPill.className = "badge badge-http-off";
-        cardPill.textContent = "已停止";
-      }
-
-      $("httpStartBtn").textContent = running ? "↻ 保存并重启" : "▶ 保存并启动";
-      $("httpStopBtn").disabled = !running;
-      $("httpTestBtn").disabled = !running;
-
-      const box = $("httpEndpointBox");
-      box.classList.toggle("live", running);
-      $("httpEndpointTitle").textContent = running
-        ? "🟢 外部应用填写地址（已就绪）："
-        : "外部应用填写地址（启动后生效）：";
-      $("httpMetaInfo").textContent = running
-        ? `PID ${st.pid} · ${st.profile}${st.auth_enabled ? " · OAuth" : " · 免密"}`
-        : `${st.profile}${st.auth_enabled ? " · OAuth" : " · 免密"}`;
-
-      const urls = st.reachable_urls && st.reachable_urls.length ? st.reachable_urls : [st.primary_mcp_url];
-      $("httpUrlList").innerHTML = urls
-        .map((u) => `<div class="url-line">${esc(u)}</div>`)
-        .join("");
-
-      $("httpOauthUrlsBox").innerHTML = `
-        <div>• Authorization URL: <code>${esc(st.authorize_url || "")}</code></div>
-        <div>• Token URL: <code>${esc(st.token_url || "")}</code></div>
-        <div>• Metadata: <code>${esc(st.oauth_metadata_url || "")}</code></div>
-      `;
-
-      const errEl = $("httpErrLine");
-      if (st.last_error) {
-        errEl.textContent = `❌ ${st.last_error}`;
-        errEl.style.display = "block";
-      } else {
-        errEl.style.display = "none";
-      }
-
-      const logs = st.logs || [];
-      $("httpLogCount").textContent = `${logs.length} 行`;
-      $("httpLogsPre").textContent = logs.length
-        ? logs.join("\n")
-        : "（服务启动后显示实时日志与回合缓存命中记录）";
-
-      syncHttpFormDerivedUI();
-    }
-
-    async function loadHttpMcpStatus() {
-      try {
-        const st = await apiGet("/api/http-mcp/status");
-        renderHttpMcpStatus(st);
-      } catch (_) {}
-    }
-
-    async function copyText(text, okMsg) {
-      try {
-        await navigator.clipboard.writeText(text);
-        showToast(okMsg, 2200);
-      } catch (_) {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-        showToast(okMsg, 2200);
-      }
     }
 
     /* ---------------- Context & Turn Slider ---------------- */
@@ -1647,24 +1277,12 @@
         renderContextControls();
 
         const s = data.sources || {};
-        const hm = data.http_mcp || null;
-        if (hm) renderHttpMcpStatus(hm);
-        const httpItem = {
-          name: "外部 MCP",
-          st: {
-            online: !!(hm && hm.running),
-            detail: hm && hm.running
-              ? `${hm.primary_mcp_url} · ${hm.tool_count || 0} 工具${hm.auth_enabled ? " (OAuth)" : " (免密)"}`
-              : "未启动（前往「⚙️ 设置」一键开启）",
-          },
-        };
         const items = [
           { name: "原生日志", st: s.logs },
           { name: "存档解包", st: s.saves },
           { name: "Lua 实况", st: s.observer },
           { name: "实时截屏", st: s.screen },
           { name: "FireTuner", st: s.tuner },
-          httpItem,
         ];
         $("sourcesList").innerHTML = items.map(({ name, st }) => {
           const cls = st?.online ? "on" : (st?.partial || st?.installed ? "warn" : "");
@@ -1826,140 +1444,6 @@
         loadConversations();
       };
 
-      // Topbar Local HTTP MCP badge -> jump straight to Settings panel
-      $("httpMcpBadge").onclick = async () => {
-        if (currentSettings.sidebar_collapsed) {
-          await savePartial({ sidebar_collapsed: false });
-          setTimeout(() => scheduleFit(), 180);
-        }
-        switchTab("settings");
-        $("localHttpMcpCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      };
-
-      // External HTTPS / OAuth MCP configuration & controls
-      $("httpTlsModeSel").onchange = () => syncHttpFormDerivedUI();
-      $("httpFillTsBtn").onclick = () => {
-        if (httpMcpState?.detected_tailscale_url) {
-          $("httpPublicUrlInput").value = httpMcpState.detected_tailscale_url;
-          showToast(`已填入本机 Tailscale 域名：${httpMcpState.detected_tailscale_url}`, 2200);
-        }
-      };
-      $("httpHostPresetSel").onchange = () => {
-        const v = $("httpHostPresetSel").value;
-        if (v && v !== "__custom__") {
-          $("httpHostInput").value = v;
-        } else {
-          $("httpHostInput").focus();
-        }
-        syncHttpFormDerivedUI();
-      };
-      $("httpHostInput").oninput = () => syncHttpFormDerivedUI();
-      $("httpAuthChk").onchange = () => syncHttpFormDerivedUI();
-      $("refreshHttpMcpBtn").onclick = () => { loadHttpMcpStatus(); showToast("已刷新外部 MCP 服务状态", 1200); };
-
-      $("httpFreePortBtn").onclick = async () => {
-        const host = ($("httpHostInput").value || "127.0.0.1").trim() || "127.0.0.1";
-        const startPort = Number($("httpPortInput").value) || 8765;
-        try {
-          const r = await apiGet(`/api/http-mcp/free-port?host=${encodeURIComponent(host)}&start_port=${startPort}`);
-          $("httpPortInput").value = String(r.port);
-          showToast(`已填入空闲端口：${r.port}`, 1800);
-        } catch (err) {
-          showToast(`检测空闲端口失败: ${err.message}`, 2400);
-        }
-      };
-
-      $("httpRegenOauthBtn").onclick = async () => {
-        if (!(await uiConfirm("重新生成 OAuth Client ID、秘钥和授权口令？已绑定的外部应用需要同步更新。", false))) return;
-        const r = await apiPost("/api/http-mcp/regenerate-oauth");
-        if (r.settings) applySettingsToUI(r.settings);
-        if (r.http_mcp) renderHttpMcpStatus(r.http_mcp);
-        showToast(r.message || "已重新生成 OAuth 凭证", 3000);
-      };
-
-      $("httpStartBtn").onclick = async () => {
-        $("httpStartBtn").disabled = true;
-        try {
-          const payload = collectHttpMcpPayload();
-          const ep = httpMcpState && httpMcpState.running ? "/api/http-mcp/restart" : "/api/http-mcp/start";
-          const res = await apiPost(ep, payload);
-          if (res.settings) applySettingsToUI(res.settings);
-          renderHttpMcpStatus(res);
-          showToast(res.message || (res.ok ? "外部 MCP 服务已启动" : "启动失败"), 3200);
-          loadStatus();
-        } catch (err) {
-          showToast(`启动失败: ${err.message}`, 3000);
-        } finally {
-          $("httpStartBtn").disabled = false;
-        }
-      };
-
-      $("httpStopBtn").onclick = async () => {
-        $("httpStopBtn").disabled = true;
-        try {
-          const res = await apiPost("/api/http-mcp/stop");
-          renderHttpMcpStatus(res);
-          showToast(res.message || "已停止外部 MCP 服务", 2200);
-          loadStatus();
-        } finally {
-          $("httpStopBtn").disabled = !(httpMcpState && httpMcpState.running);
-        }
-      };
-
-      $("httpTestBtn").onclick = async () => {
-        $("httpTestBtn").disabled = true;
-        try {
-          const res = await apiPost("/api/http-mcp/test");
-          if (res.status) renderHttpMcpStatus(res.status);
-          showToast(res.message || (res.ok ? "连通正常" : "连通失败"), 3600);
-        } catch (err) {
-          showToast(`测试失败: ${err.message}`, 2800);
-        } finally {
-          $("httpTestBtn").disabled = !(httpMcpState && httpMcpState.running);
-        }
-      };
-
-      $("httpCopyUrlBtn").onclick = () => {
-        const url = httpMcpState?.primary_mcp_url || `https://${($("httpHostInput").value || "127.0.0.1").trim()}:${Number($("httpPortInput").value) || 8765}/mcp`;
-        copyText(url, `已复制 MCP URL：${url}`);
-      };
-
-      $("httpCopyCidBtn").onclick = () => {
-        const v = ($("httpClientIdInput").value || httpMcpState?.client_id || "").trim();
-        if (v) copyText(v, "已复制 OAuth Client ID");
-      };
-
-      $("httpCopySecretBtn").onclick = () => {
-        const v = ($("httpClientSecretInput").value || httpMcpState?.client_secret || "").trim();
-        if (v) copyText(v, "已复制 OAuth Client Secret");
-      };
-
-      $("httpCopyPassBtn").onclick = () => {
-        const v = ($("httpPasscodeInput").value || httpMcpState?.passcode || "").trim();
-        if (v) copyText(v, "已复制浏览器授权确认口令");
-      };
-
-      $("httpCopySummaryBtn").onclick = () => {
-        const url = httpMcpState?.primary_mcp_url || "";
-        const cid = ($("httpClientIdInput").value || httpMcpState?.client_id || "").trim();
-        const csec = ($("httpClientSecretInput").value || httpMcpState?.client_secret || "").trim();
-        const pass = ($("httpPasscodeInput").value || httpMcpState?.passcode || "").trim();
-        const summary = [
-          `MCP Server URL: ${url}`,
-          `OAuth Client ID: ${cid}`,
-          `OAuth Client Secret: ${csec}`,
-          `浏览器授权确认口令 (/oauth/login): ${pass}`,
-          `Authorization URL: ${httpMcpState?.authorize_url || ""}`,
-          `Token URL: ${httpMcpState?.token_url || ""}`,
-        ].join("\n");
-        copyText(summary, "已复制完整外部接入配置（URL + OAuth ID + 秘钥 + 口令）");
-      };
-
-      $("httpCopyJsonBtn").onclick = () => {
-        const txt = httpMcpState?.client_config_json || JSON.stringify({ mcpServers: { "civ6-advisor": { url: `https://${$("httpHostInput").value || "127.0.0.1"}:${$("httpPortInput").value || 8765}/mcp` } } }, null, 2);
-        copyText(txt, "已复制 Streamable HTTP 客户端配置 JSON");
-      };
-
       $("mcpProfileSel").onchange = () => {
         const p = $("mcpProfileSel").value;
         $("readOnlyChk").checked = p !== "full";
@@ -2041,7 +1525,6 @@
     async function boot() {
       const cfg = await apiGet("/api/config");
       applySettingsToUI(cfg.settings);
-      if (cfg.http_mcp) renderHttpMcpStatus(cfg.http_mcp);
       if (cfg.active_context) activeContext = cfg.active_context;
       initTerminal();
       wireEvents();

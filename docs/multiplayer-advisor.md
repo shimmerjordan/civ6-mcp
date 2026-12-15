@@ -61,7 +61,7 @@ The companion desktop app runs locally on `127.0.0.1` (random port + per-session
 
 ### Features
 * **Freely resizable + Always-on-Top (`📌 置顶`) + Live Opacity slider (`45%–100%`)** — implemented via pure Win32 `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` and `SetLayeredWindowAttributes` to float smoothly over Borderless Windowed Civ 6 with zero UI-thread freeze.
-* **Dual-CLI Embedded Interactive Terminal (`⚡ agy` | `✨ Gemini`, Turbo mode by default)** — 1-click top-bar toggle between **Antigravity CLI (`agy --dangerously-skip-permissions`)** and **Official Gemini CLI (`gemini --yolo --skip-trust`, independent Google OAuth quota — zero `agy` quota spent!)**, backed by real PowerShell + ConPTY TTY with 24-bit color, Chinese IME, arrow keys, `/usage` or `/stats`, `/model`, `Ctrl+C` copy / `Ctrl+Shift+V` paste, live resize, and 1-click prompt buttons (including `✨ 委派给 Gemini 额度深度复盘` to offload heavy analysis from `agy` via MCP).
+* **Embedded Interactive `agy` Terminal (Turbo mode by default)** — launches `agy --dangerously-skip-permissions` inside a real PowerShell + ConPTY TTY with 24-bit color, Chinese IME, arrow keys, `/usage`, `/model`, `Ctrl+C` copy / `Ctrl+Shift+V` paste, live resize, and 1-click prompt buttons.
 * **4-Tab Collapsible Management Sidebar**:
   1. **`⚔️ 顾问` (Advisor & Turn Time-Travel)** — hot-swap between the **Live Match** and any **Archived Match**, scrub the **Turn Slider (`◀` / slider / `▶` / `回到最新`)** across `T1..N` without restarting `agy` (shared via `active_context.json`), fire context-aware 1-click prompts, and monitor all 5 data channels + `agy` Pro quota.
   2. **`🗂️ 对局` (Match Archives & `.Civ6Save` Browser)** — snapshot the current live match's 18 key Civ 6 turn logs into `<data_dir>/matches/<match_id>/` before Civ 6 overwrites them on restart; rename, switch, or delete archives; browse native `.Civ6Save` folders grouped by campaign (`Multi/auto`, `Multi/auto/prev`, `Single/auto`, manual) with 1-click `看 T{N}` jump.
@@ -136,7 +136,7 @@ Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
 
 ## 6. Read-Only Advisor MCP Tools Reference
 
-> **Structured-Data-First Workflow:** In Read-Only Advisor mode, the MCP server instructs agents (`agy` / Claude / Gemini) to **always call `get_mp_advisor_briefing` first** (fusing native CSV turn logs, decompressed `.Civ6Save` city/setup data, tech/civic/policy trees, `UnitOperations.log`, and Zero-Mod `Lua.log` live events), drill down via `get_log_telemetry` / `inspect_save_file`, and use `capture_game_screen` selectively for visual hex terrain and tactical formations.
+> **Structured-Data-First Workflow:** In Read-Only Advisor mode, the MCP server instructs local agents (`agy` / Claude) to **always call `get_mp_advisor_briefing` first** (fusing native CSV turn logs, decompressed `.Civ6Save` city/setup data, tech/civic/policy trees, `UnitOperations.log`, and Zero-Mod `Lua.log` live events), drill down via `get_log_telemetry` / `inspect_save_file`, and use `capture_game_screen` selectively for visual hex terrain and tactical formations.
 
 1. `get_advisor_sources(player=None)` — Probes all 5 channels and reports live status.
 2. `get_mp_advisor_briefing(player=None, scope=None, recent_turns=5, match_id=None, turn=None)` — One-shot strategic briefing fusing yields, momentum, **all local cities' build queues & ETAs** (via `.Civ6Save` + CSV), **active/next techs, civics & unlocked policies**, **active unit roster**, **city-state envoys & suzerainties**, **live `Lua.log` trade routes**, diplomacy, turn-sync state, and automated warnings.
@@ -147,16 +147,13 @@ Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
 7. `capture_game_screen(region="full", max_width=1440, include_ocr=False)` — Non-intrusively captures the verified Civ 6 process window as a visual tactical supplement.
 8. `get_save_timeline(mode="all", include_prev=False, limit=12)` — Parses `Saves/Multi` and `Saves/Single` `.Civ6Save` headers (including binary turn numbers on manual localized saves).
 9. `get_observer_snapshot()` — Reads both Zero-Mod live `Lua.log` UI telemetry (trade routes, clicked city hexes, map script, UI mods) and optional `CIV6_MCP_OBS|` JSON snapshots.
-10. `delegate_to_gemini_cli(prompt, include_briefing=True, categories=None, model=None, ...)` — Offloads heavy strategic analysis (multi-city build plans, tech/civic roadmaps, combat post-mortems) to the local official Gemini CLI (`gemini -p`) on Gemini CLI's independent OAuth quota while auto-injecting the fused Civ 6 briefing on stdin.
 
 ---
 
-## 7. Connecting Official Gemini App ("Custom apps") & Dual-Transport Architecture
+## 7. Compact 6-Tool Read-Only Profile (`--profile compact`) & Southbound Verification
 
-`civ-mcp` supports **dual northbound transports** and a **compact 6-tool read-only advisor profile** (`--profile compact`) so it works with BOTH local MCP hosts (`stdio`) AND the official **Gemini Web / Windows App (`Connected Apps → Custom apps`, requiring public HTTPS Streamable HTTP + OAuth 2.0)**:
+`civ-mcp` runs strictly as a local `stdio` MCP server (with Windows UTF-8 stream hygiene and rotating logs in `~/.civ6-mcp/logs/civ6-mcp.log`). In addition to full `readonly` mode, you can select `--profile compact` (or `CIV_MCP_ADVISOR_PROFILE=compact` in the GUI Settings tab) to expose only 6 high-density pure read-only advisor tools with turn-level memory caching:
 
-### Compact 6-Tool Read-Only Profile (`--profile compact`) + `civ6_novice_advisor` Prompt
-Every tool carries `readOnlyHint=True`, uses live FireTuner (TCP 4318, strictly serialized via global `asyncio.Lock` + turn-level memory cache) when available, seamlessly falls back to Zero-Mod `.Civ6Save` + CSV + `Lua.log` in multiplayer lobbies, and throws an explicit `ToolError` if Civ 6 is offline with no local logs:
 1. `get_turn_briefing(force_refresh=False)` — Compact single-shot empire snapshot (<= 3,800 chars).
 2. `get_cities_detail(force_refresh=False)` — Population, housing, amenities, yields, districts, remaining specialty district slots, build queues & governors.
 3. `get_map_advisor_region(center_x=None, center_y=None, unit_id=None, radius=4, force_refresh=False)` — Fog-of-war-safe local hexes & settle/district placement hints.
@@ -165,41 +162,7 @@ Every tool carries `readOnlyHint=True`, uses live FireTuner (TCP 4318, strictly 
 6. `get_units_and_threats(force_refresh=False)` — Local units, builder charges/tasks, and visible nearby barbarians/threats.
 * **Built-in MCP Prompt**: `civ6_novice_advisor` enforces a 3-part Chinese coaching structure (`Top 3 本回合行动指令` → `机制解释` → `未来 5～10 回合目标`).
 
-### Mode A: Local `stdio` (Desktop MCP Clients / Gemini CLI / `agy`)
-```powershell
-# Recommended compact 6-tool read-only profile with UTF-8 stdio hygiene
-$env:PYTHONUTF8 = "1"
-uv run --no-sync --directory F:\Games\civ6-mcp civ-mcp --transport stdio --profile compact
-```
-
-### Mode B: External HTTPS + OAuth 2.0 (Client ID & Client Secret) via GUI
-Double-click `scripts\launch_gui.bat` to open the Advisor Companion GUI (**⚙️ 设置 → 🔒 外部应用 MCP 服务**):
-1. **Pick HTTPS mode**:
-   - **🔒 本地 HTTPS（自签名证书）**: binds local/LAN IP + port (e.g. `https://127.0.0.1:8765/mcp` or `https://<LAN-IP>:8765/mcp`) with an auto-generated persisted certificate (`~/.civ6-mcp/certs/local-mcp.crt`) — zero public exposure.
-   - **🌍 公网 HTTPS 域名**: required for **Google Cloud Gemini Custom Apps** (Google's cloud servers cannot reach private `127.0.0.1` / `192.168.x.x` IPs or trust self-signed certs); click **填 Tailscale** and run `tailscale funnel <port>` on demand during play.
-2. **OAuth Client ID + Client Secret + Passcode**:
-   - Auto-generated and persisted in the GUI (supports both `client_secret_post` and `Authorization: Basic`, plus RFC 7591 DCR).
-   - Copy **Server URL**, **OAuth Client ID**, and **OAuth Client Secret** straight into your external Gemini app, then enter the **Passcode** on the `/oauth/login` approval page.
-3. Click **▶ 保存并启动** → click **🩺 测连通** to verify live `/health`, OAuth metadata, 401 protection, and `/authorize` redirect. Closing the GUI cleanly stops the server.
-
-### Mode C: CLI / Headless Launchers (`scripts\start_local_http_mcp.bat` / `scripts\start_gemini_http_mcp.bat`)
-1. **Start the local OAuth-protected Streamable HTTP server** (defaults to `127.0.0.1:8765/mcp`, strict `compact` read-only profile, RFC 7591 Dynamic Client Registration restricted to `oauth-redirect.googleusercontent.com`, PKCE `S256`, local one-time passcode consent page, and 5-strike 15-minute brute-force lockout):
-   ```powershell
-   .\scripts\start_gemini_http_mcp.bat
-   # or from PowerShell with custom options:
-   .\scripts\start_gemini_http_mcp.ps1 -PublicUrl https://<your-node>.ts.net
-   ```
-2. **Expose port `8765` on demand during your gaming session** (press `Ctrl+C` when done):
-   ```powershell
-   # Tailscale Funnel (if Tailscale is installed)
-   tailscale funnel 8765
-
-   # Or Cloudflare Quick Tunnel
-   cloudflared tunnel --url http://127.0.0.1:8765
-   ```
-3. **Add in Gemini App**: open **Connected Apps → Custom apps**, paste `https://<your-tunnel-domain>/mcp`, complete the OAuth login using the one-time passcode printed in your PowerShell window, and start chatting on your personal Gemini quota!
-
-### Verifying Southbound FireTuner Concurrency (Milestone 1)
+### Verifying Southbound FireTuner Concurrency
 ```powershell
 .\.venv\Scripts\python.exe scripts\verify_southbound.py
 ```

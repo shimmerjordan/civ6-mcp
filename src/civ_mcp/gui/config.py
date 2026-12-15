@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import shutil
@@ -12,11 +11,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from civ_mcp.auth import (
-    generate_client_id,
-    generate_client_secret,
-    generate_strong_passcode,
-)
 from civ_mcp.settings import VALID_LOG_SCOPES
 from civ_mcp.sources.paths import get_mods_dir
 
@@ -24,22 +18,6 @@ DEFAULT_SETTINGS_PATH = Path.home() / ".civ6-mcp" / "gui_settings.json"
 VALID_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max")
 VALID_AGY_MODES = ("turbo", "auto", "accept-edits", "plan", "")
 VALID_STDIO_MCP_PROFILES = ("readonly", "compact", "full")
-VALID_HTTP_MCP_PROFILES = ("compact", "readonly")
-VALID_HTTP_TLS_MODES = ("self_signed", "http", "public_https")
-
-
-def sanitize_local_bind_host(raw: str | None) -> str:
-    """Accept only loopback / local IP / ``0.0.0.0`` bind hosts (never public URLs)."""
-    val = (raw or "").strip().lower()
-    if not val:
-        return "127.0.0.1"
-    if val in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
-        return val
-    try:
-        ipaddress.ip_address(val)
-        return val
-    except ValueError:
-        return "127.0.0.1"
 
 
 def _default_repo_dir() -> str:
@@ -67,20 +45,6 @@ class GuiSettings:
     log_scope: str = "fair"
     local_player: str = ""
     mcp_server_name: str = "civ6"
-
-    # External Streamable HTTP/HTTPS MCP server (for external Gemini / MCP clients)
-    http_mcp_tls_mode: str = "self_signed"  # "self_signed" | "http" | "public_https"
-    http_mcp_host: str = "127.0.0.1"
-    http_mcp_port: int = 8765
-    http_mcp_public_url: str = ""  # Only used when http_mcp_tls_mode == "public_https"
-    http_mcp_profile: str = "compact"  # "compact" | "readonly"
-    http_mcp_auth: bool = True  # OAuth 2.0 with static Client ID + Client Secret + passcode
-    http_mcp_client_id: str = ""
-    http_mcp_client_secret: str = ""
-    http_mcp_passcode: str = ""
-    http_mcp_redirect_hosts: str = ""  # Optional extra comma-separated OAuth redirect hosts
-    http_mcp_auto_start: bool = False
-    http_mcp_stateless: bool = False
 
     # Embedded agy CLI launch options
     agy_model: str = ""
@@ -114,30 +78,6 @@ class GuiSettings:
         self.mcp_profile = raw_mp if raw_mp in VALID_STDIO_MCP_PROFILES else "readonly"
         if self.mcp_profile == "compact":
             self.read_only = True
-        raw_tls = (self.http_mcp_tls_mode or "self_signed").strip().lower()
-        self.http_mcp_tls_mode = raw_tls if raw_tls in VALID_HTTP_TLS_MODES else "self_signed"
-        self.http_mcp_host = sanitize_local_bind_host(self.http_mcp_host)
-        try:
-            self.http_mcp_port = max(1024, min(65535, int(self.http_mcp_port)))
-        except (TypeError, ValueError):
-            self.http_mcp_port = 8765
-        pub = (self.http_mcp_public_url or "").strip().rstrip("/")
-        if pub and not pub.startswith("https://"):
-            pub = f"https://{pub.lstrip('/')}"
-        self.http_mcp_public_url = pub
-        raw_hp = (self.http_mcp_profile or "compact").strip().lower()
-        self.http_mcp_profile = raw_hp if raw_hp in VALID_HTTP_MCP_PROFILES else "compact"
-        self.http_mcp_auth = bool(self.http_mcp_auth)
-        self.http_mcp_client_id = (self.http_mcp_client_id or "").strip() or generate_client_id()
-        self.http_mcp_client_secret = (
-            (self.http_mcp_client_secret or "").strip() or generate_client_secret()
-        )
-        self.http_mcp_passcode = (
-            (self.http_mcp_passcode or "").strip() or generate_strong_passcode()
-        )
-        self.http_mcp_redirect_hosts = (self.http_mcp_redirect_hosts or "").strip()
-        self.http_mcp_auto_start = bool(self.http_mcp_auto_start)
-        self.http_mcp_stateless = bool(self.http_mcp_stateless)
         self.data_dir = (self.data_dir or "").strip()
         if not self.working_dir or not Path(self.working_dir).exists():
             self.working_dir = _default_repo_dir()

@@ -1,8 +1,7 @@
 """Compact 6-tool pure read-only Novice & Multiplayer Advisor layer with turn-level cache.
 
-Provides 6 high-density, strictly read-only MCP tools designed specifically for
-Gemini clients (both local stdio clients and remote Gemini App Custom Apps via
-Streamable HTTP):
+Provides 6 high-density, strictly read-only MCP tools designed for low-overhead
+local stdio advising:
 
 1. ``get_turn_briefing``            — single-shot turn snapshot (~2,000-3,800 chars)
 2. ``get_cities_detail``            — cities pop/housing/amenities/yields/districts/slots/builds
