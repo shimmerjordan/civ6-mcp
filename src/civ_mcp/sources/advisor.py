@@ -18,11 +18,12 @@ from civ_mcp.sources.logs import (
     latest_score_for_pid,
     latest_stat_for_civ,
     read_log_telemetry,
+    resolve_save_owned_cities_for_local,
 )
 from civ_mcp.sources.matches import resolve_effective_context
-from civ_mcp.sources.observer import ObserverState, read_observer_state
+from civ_mcp.sources.observer import ObserverState, format_native_lua_section, read_observer_state
 from civ_mcp.sources.paths import get_logs_dir, get_mods_dir, get_saves_root_dir
-from civ_mcp.sources.saves import SaveMetadata, list_save_metadata
+from civ_mcp.sources.saves import SaveMetadata, list_save_metadata, parse_save_deep
 from civ_mcp.sources.screen import get_window_status
 from civ_mcp.sources.tuner_probe import TunerProbeResult, probe_tuner
 
@@ -123,12 +124,19 @@ def format_sources_status(bundle: SourceProbeBundle) -> str:
     else:
         lines.append(f"1. [OFFLINE] FireTuner (TCP 4318): {t.reason}")
 
-    # 2. UI Observer Mod
+    # 2. UI Observer Mod & Zero-Mod Native Lua.log
     obs = bundle.observer
     if obs.latest_snapshot is not None:
         lines.append(
             f"2. [ONLINE]  UI Observer Mod (Lua.log): {obs.snapshot_count} snapshots | "
             f"Latest T{obs.latest_snapshot.get('turn', '?')} ({obs.latest_snapshot.get('event', '?')})"
+        )
+    elif obs.native_lua.has_activity:
+        nl = obs.native_lua
+        lines.append(
+            f"2. [READY]   Zero-Mod Native Lua.log: {len(nl.active_trade_routes)} live trade route(s), "
+            f"{len(nl.selected_city_coords)} clicked city hex(es)"
+            + (f", UI Mods: {', '.join(nl.detected_ui_mods)}" if nl.detected_ui_mods else "")
         )
     else:
         inst = "installed, no snapshots in current Lua.log" if obs.mod_installed else "not installed (optional)"
@@ -149,15 +157,15 @@ def format_sources_status(bundle: SourceProbeBundle) -> str:
     else:
         lines.append(f"3. [MISSING] Native Turn Logs ({lg.logs_dir}): no Player_Stats.csv / Game_PlayerScores.csv found")
 
-    # 4. AutoSaves (.Civ6Save)
+    # 4. AutoSaves & Manual Saves (.Civ6Save Header + 64KB-Framed Zlib Body)
     sv = bundle.latest_save
     if sv is not None:
         lines.append(
-            f"4. [READY]   Save Headers ({get_saves_root_dir()}): {sv.name} [{sv.category}] | "
-            f"T{sv.turn if sv.turn is not None else '?'} | {sv.era or '?'} | {sv.game_speed or '?'} | {sv.difficulty or '?'} | {sv.modified_at:%Y-%m-%d %H:%M:%S}"
+            f"4. [READY]   Save Headers & Deep Parser ({get_saves_root_dir()}): {sv.name} [{sv.category}] | "
+            f"T{sv.turn if sv.turn is not None else '?'} | {sv.era or '?'} | {sv.game_speed or '?'} | {sv.difficulty or '?'} | {sv.modified_at:%Y-%m-%d %H:%M:%S} (call inspect_save_file() for full city/setup unpack; press Ctrl+S in-game to refresh mid-turn)"
         )
     else:
-        lines.append(f"4. [MISSING] Save Headers ({get_saves_root_dir()}): no .Civ6Save files found")
+        lines.append(f"4. [MISSING] Save Headers & Deep Parser ({get_saves_root_dir()}): no .Civ6Save files found")
 
     # 5. Live Window Visual Capture
     win = bundle.window
@@ -327,15 +335,25 @@ async def build_advisor_briefing(
     sv = bundle.latest_save
     tuner = bundle.tuner
 
+    is_historical = (bundle.active_match_id != "live") or (bundle.target_turn is not None)
+
     active_sources: list[str] = []
     if tuner.reachable and tuner.in_game:
         active_sources.append("FireTuner(live)")
-    if obs.latest_snapshot is not None:
+    if obs.latest_snapshot is not None and not is_historical:
         active_sources.append("UI-Observer(Lua.log)")
+    elif obs.native_lua.has_activity and not is_historical:
+        active_sources.append("Native-Lua(live)")
     if logs.available:
         active_sources.append("Native-Logs(CSV)")
     if sv is not None:
-        active_sources.append("AutoSave-Header")
+        try:
+            deep_probe = parse_save_deep(sv.path, saves_dir)
+            active_sources.append(
+                "Civ6Save(Deep-Zlib)" if deep_probe.decompressed_bytes > 0 else "AutoSave-Header"
+            )
+        except OSError:
+            active_sources.append("AutoSave-Header")
     if bundle.window.get("window_found"):
         active_sources.append("Screen-Capture(ready)")
 
@@ -534,25 +552,120 @@ async def build_advisor_briefing(
                             f"Gold {rst.gold_balance}(+{rst.gold_per_turn}) Faith {rst.faith_balance}(+{rst.faith_per_turn})"
                         )
 
-            # Confirmed local city builds (fair-play filtered)
+            # Confirmed local city builds (fair-play filtered, fused with .Civ6Save deep city ownership!)
             obs_cities = {
                 str(c.get("name", ""))
                 for c in (obs.latest_snapshot.get("cities") or [])
                 if isinstance(c, dict)
             } if obs.latest_snapshot else set()
-            owned_cities = known_local_cities(logs, obs_cities)
-            if owned_cities and obs.latest_snapshot is None:
+            save_cities: set[str] = set()
+            save_coords: dict[str, tuple[int, int]] = {}
+            if bundle.active_match_id == "live":
+                save_cities, save_coords = resolve_save_owned_cities_for_local(logs, saves_dir)
+            owned_cities = known_local_cities(logs, obs_cities | save_cities)
+            if owned_cities and (obs.latest_snapshot is None or is_historical):
                 recent_builds: dict[str, Any] = {}
                 for b in logs.city_builds:
                     if b.turn >= max(1, t_log - 2) and b.city_name.lower() in owned_cities:
                         recent_builds[b.city_key] = b
                 if recent_builds:
+                    src_note = "Save+CSV" if save_cities else "Governors+CSV"
                     lines.append("")
-                    lines.append("--- Confirmed Local City Production (via Governors.csv) ---")
+                    lines.append(
+                        f"--- Local City Production ({len(recent_builds)} cities, via {src_note}) ---"
+                    )
                     for b in sorted(recent_builds.values(), key=lambda x: x.city_name):
-                        lines.append(
-                            f"  - [T{b.turn}] {b.city_name}: {b.current_item} ({b.current_production:.1f}/{b.production_needed:.0f}, +{b.production_added:.1f}/t)"
+                        rem = max(0.0, b.production_needed - b.current_production)
+                        eta = (
+                            "done"
+                            if rem <= 0
+                            else (
+                                f"~{max(1, int((rem + b.production_added - 0.01) // b.production_added))}t"
+                                if b.production_added > 0
+                                else "?"
+                            )
                         )
+                        xy = save_coords.get(b.city_name.lower())
+                        xy_s = f" @({xy[0]},{xy[1]})" if xy else ""
+                        lines.append(
+                            f"  - [T{b.turn}] {b.city_name}{xy_s}: {b.current_item} "
+                            f"({b.current_production:.1f}/{b.production_needed:.0f}, +{b.production_added:.1f}/t, ETA {eta})"
+                        )
+
+            # Research, Civics & Policies (from AI_Research.csv & AI_GovtPolicies.csv)
+            if logs.local_research is not None:
+                lr = logs.local_research
+                lines.append("")
+                lines.append("--- Tech, Civic & Policy State ---")
+                if lr.available_techs:
+                    active_t = [x for x in lr.available_techs if x[2] == "RESEARCHING"]
+                    next_t = [x for x in lr.available_techs if x[2] != "RESEARCHING"][:5]
+                    act_s = (
+                        f"Researching: {active_t[0][0]} ({active_t[0][1]}t) | "
+                        if active_t
+                        else ""
+                    )
+                    nxt_s = ", ".join(
+                        f"{n} ({tl}t{', BOOSTED' if bst == 'BOOSTED' else ''})"
+                        for n, tl, bst, _ in next_t
+                    )
+                    lines.append(f"  Techs ({len(lr.owned_techs)} owned): {act_s}Next options: {nxt_s}")
+                if lr.available_civics:
+                    civ_s = ", ".join(f"{n} ({tl}t)" for n, tl, _ in lr.available_civics[:5])
+                    lines.append(f"  Next Civics: {civ_s}")
+                if lr.unlocked_policies:
+                    pol_s = ", ".join(p for p, _ in lr.unlocked_policies[:10])
+                    lines.append(
+                        f"  Top Unlocked Policies ({len(lr.unlocked_policies)} total): {pol_s}"
+                    )
+
+            # Active Unit Roster (from UnitOperations.log) & Zero-Mod Live Lua.log UI State
+            if logs.local_units is not None and logs.local_units.roster_counts:
+                lu = logs.local_units
+                roster_s = ", ".join(f"{u} x{cnt}" for u, cnt in lu.roster_counts[:12])
+                lines.append(f"Active Units Seen (up to T{lu.latest_turn}): {roster_s}")
+
+            if obs.native_lua.has_activity and not is_historical:
+                nl_lines = format_native_lua_section(obs.native_lua, local_pid=local.player_id)
+                for nline in nl_lines:
+                    if nline.startswith("Live Trade Routes"):
+                        lines.append(nline)
+
+            # City-state envoys, Era Commemorations, Religion & War Weariness
+            if logs.envoys:
+                my_env: dict[int, tuple[int, bool]] = {}
+                for ev in logs.envoys:
+                    if ev.origin_pid == local.player_id:
+                        prev = my_env.get(ev.dest_pid, (0, False))
+                        my_env[ev.dest_pid] = (
+                            max(prev[0], ev.total_tokens),
+                            prev[1] or ("Unique Bonus" in ev.event),
+                        )
+                if my_env:
+                    env_parts = [
+                        f"{_player_label(logs, dpid)}: {cnt}{' [Suzerain]' if suz else ''}"
+                        for dpid, (cnt, suz) in sorted(my_env.items(), key=lambda x: -x[1][0])
+                    ]
+                    lines.append("City-State Envoys: " + "; ".join(env_parts))
+
+            my_commems = [
+                e
+                for e in logs.era_events
+                if local.display_civ.lower() in e.civ_desc.lower()
+                and "Commemoration" in e.detail
+            ]
+            if my_commems:
+                last_c = my_commems[-1]
+                lines.append(f"Era Dedication: {last_c.era} — {last_c.detail} (T{last_c.turn})")
+
+            if logs.war_weariness:
+                my_ww = [
+                    f"vs {_player_label(logs, other)}: {val}"
+                    for (pa, other), val in sorted(logs.war_weariness.items(), key=lambda x: -x[1])
+                    if pa == local.player_id
+                ]
+                if my_ww:
+                    lines.append("War Weariness: " + "; ".join(my_ww))
 
             # Recent boosts & governors
             recent_boosts = [
@@ -612,8 +725,9 @@ async def build_advisor_briefing(
     # Next-step hints for the advisor LLM
     lines.append("")
     lines.append(
-        "Tip: Call get_log_telemetry(category=...) for deeper history (trends/scores/combat/diplomacy/deals/trade/great_people/world_congress), "
-        "or capture_game_screen(region='full'|'hud_overview'|'center_map'|'unit_or_city_panel') to inspect live map terrain & unit positions."
+        "Tip: Drill into structured data with get_log_telemetry(category='builds'|'research'|'units'|'envoys'|'empire_extra'|'trends'|'combat'|'diplomacy') "
+        "or inspect_save_file() (press Ctrl+S in-game anytime to refresh .Civ6Save mid-turn); "
+        "use capture_game_screen(region='full'|'hud_overview'|'center_map'|'unit_or_city_panel') selectively for visual hex terrain & tactical unit positioning."
     )
 
     return "\n".join(lines)

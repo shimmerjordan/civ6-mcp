@@ -58,6 +58,7 @@ from civ_mcp.sources import (
     format_log_telemetry,
     format_matches_and_turns,
     format_observer_snapshot,
+    format_save_inspection,
     format_save_timeline,
     format_sources_status,
     get_available_turns,
@@ -3218,7 +3219,12 @@ async def get_log_telemetry(
     the active match/turn context by default.
 
     Args:
-        category: One of "stats", "trends", "scores", "players", "builds",
+        category: One of "stats", "trends", "scores", "players",
+                  "builds" (all local cities fused with .Civ6Save ownership & coordinates),
+                  "research" (owned techs, active/next techs & civics with turns left, unlocked policies),
+                  "units" (active local unit roster & live mid-turn UnitOperations.log commands),
+                  "envoys" (city-state envoy counts & suzerain bonuses),
+                  "empire_extra" (era commemorations/golden ages, pantheon/religion beliefs, war weariness),
                   "combat", "diplomacy", "deals", "trade", "boosts",
                   "great_people", "governors", "world_congress".
         player: Optional player ID, nickname, or civilization name to pin your slot.
@@ -3246,10 +3252,14 @@ async def capture_game_screen(
 ) -> list[TextContent | ImageContent]:
     """Capture a non-intrusive visual screenshot of the running Civ 6 window.
 
+    IMPORTANT WORKFLOW: Always call `get_mp_advisor_briefing` (and `get_log_telemetry` /
+    `inspect_save_file`) FIRST for exact numbers (all city build queues, yields, techs,
+    civics, policies, unit counts, envoys, diplomacy). Use `capture_game_screen` as a
+    visual supplement to inspect hex terrain, unit tactical formations, district
+    placement pins, or mid-turn UI popups — never guess empire stats from pixels alone!
+
     Works in 100% of multiplayer lobbies (even Internet MP with FireTuner and
-    mods disabled). Never clicks, sends keys, or steals focus. Returns an
-    attached image so multimodal agents can inspect terrain, HUD yields,
-    tech/civic progress, and tactical unit positions directly.
+    mods disabled). Never clicks, sends keys, or steals focus.
 
     Args:
         region: Screen crop preset — "full", "hud_overview", "top_bar",
@@ -3301,13 +3311,45 @@ async def get_save_timeline(
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def get_observer_snapshot(ctx: Context) -> str:
-    """Read the latest real-time snapshot emitted by the optional UI Observer Mod.
+async def inspect_save_file(
+    ctx: Context,
+    save_name: str | None = None,
+    mode: str = "all",
+    player: str | None = None,
+    scope: str | None = None,
+) -> str:
+    """Decompress and inspect a .Civ6Save file (64KB-framed zlib body + binary header, zero Mod needed).
 
-    When the read-only client mod (`mods/civ6_mcp_observer`, AffectsSavedGames=0)
-    is enabled in Civ 6, it prints structured local-player JSON snapshots
-    (cities, build queues, units, visible threats, active turn status) to
-    Lua.log without needing FireTuner.
+    Extracts exact binary turn number (even for localized manual saves), local
+    saving civilization/leader, game setup, active game modes, and all local
+    cities with known (x, y) hex coordinates cross-referenced with City_BuildQueue.csv.
+    In multiplayer, Civ 6 writes AutoSave_XXXX.Civ6Save every turn, and pressing
+    Ctrl+S / Quick Save in-game flushes a fresh .Civ6Save immediately mid-turn.
+
+    Args:
+        save_name: Optional save filename/substring (defaults to the newest .Civ6Save).
+        mode: "all" (default), "multi", or "single".
+        player: Optional player ID, nickname, or civilization name to pin perspective.
+        scope: "fair" (default), "self", or "all" (post-game replay).
+    """
+    return await asyncio.to_thread(
+        format_save_inspection,
+        save_name=save_name,
+        mode=mode,
+        player=player,
+        scope=scope,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_observer_snapshot(ctx: Context) -> str:
+    """Read live Lua.log telemetry: both Zero-Mod native UI events and optional UI Observer Mod snapshots.
+
+    Even with ZERO custom mods installed, extracts live active trade routes & turns
+    remaining, clicked city (x, y) hex coordinates, map script, named landmarks,
+    lobby mode, and active Steam Workshop UI mods from Lua.log. When the optional
+    read-only client mod (`mods/civ6_mcp_observer`, AffectsSavedGames=0) is also
+    enabled, includes full `CIV6_MCP_OBS|` JSON city/unit/threat snapshots.
     """
     return format_observer_snapshot()
 
@@ -3384,11 +3426,17 @@ def apply_server_mode_filters(
                 server._tool_manager.remove_tool(tool.name)
                 removed.append(tool.name)
         ro_instructions = (
-            "Read-only Civilization VI Strategic Advisor mode (multiplayer-safe). "
+            "Read-only Civilization VI Strategic Advisor mode (multiplayer-safe, zero-Mod capable). "
             "All mutating and destructive actions are disabled. "
-            "Start with get_advisor_sources or get_mp_advisor_briefing to inspect "
-            "live turn logs, saves, optional UI observer snapshots, screen captures, "
-            "and (if available) FireTuner state, then give clear tactical and strategic advice."
+            "MANDATORY TOOL PRIORITY: "
+            "(1) ALWAYS call get_mp_advisor_briefing FIRST — it fuses native CSV turn logs, "
+            "decompressed .Civ6Save binary data (all local cities, coordinates, game setup), "
+            "tech/civic/policy trees, mid-turn UnitOperations.log roster, city-state envoys, "
+            "and live Zero-Mod Lua.log UI events. "
+            "(2) Drill down quantitatively with get_log_telemetry(category='builds'|'research'|'units'|'envoys'|'empire_extra'|'trends'|'combat'|'diplomacy') "
+            "and inspect_save_file() (remind user Ctrl+S quick-save refreshes .Civ6Save instantly mid-turn). "
+            "(3) Use capture_game_screen(region=...) ONLY as a selective visual supplement for hex terrain, "
+            "district adjacency pins, or unit tactical positioning — NEVER rely solely on screenshots when structured save/log data is available."
         )
         lowlevel = getattr(server, "_lowlevel_server", None)
         if lowlevel is not None:

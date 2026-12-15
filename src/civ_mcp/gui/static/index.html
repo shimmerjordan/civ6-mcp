@@ -426,16 +426,17 @@
 
           <div class="card">
             <div class="card-title">
-              <span>一键发送给 agy</span>
+              <span>一键发送给 agy（先读数据 · 按需截图）</span>
               <span style="color: var(--muted); font-weight: 400;">直输终端</span>
             </div>
             <div class="quick-grid">
-              <button class="btn quick-btn" data-prompt-kind="briefing">📊 分析当前选定回合局势与建议</button>
-              <button class="btn quick-btn" data-prompt="调用 civ6 的 capture_game_screen(region='full') 查看我当前的游戏画面与地形/单位阵型，给出具体战术建议。">📷 截屏分析当前战场</button>
-              <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry(category='trends') 和 get_log_telemetry(category='combat')，复盘近 5 回合产出变化与战况。">⚔️ 近 5 回合趋势与战况</button>
-              <button class="btn quick-btn" data-prompt="调用 civ6 的 list_matches_and_turns 查看当前对局上下文、归档列表和可用回合范围。">🗂️ 查看对局与回合上下文</button>
+              <button class="btn quick-btn" data-prompt-kind="briefing">📊 存档+日志全量局势与优先建议</button>
+              <button class="btn quick-btn" data-prompt="调用 civ6 的 inspect_save_file 解包最新 .Civ6Save 存档，并结合 get_log_telemetry(category='builds') 逐城检查我所有城市的建造队列与改进建议。">💾 深层解包最新存档与全城队列</button>
+              <button class="btn quick-btn" data-prompt="先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='units') 获取精确城市/科技/兵力账本，再调用 capture_game_screen(region='full') 结合画面地形与阵型给出本回合具体战术操作。">📷 量化账本 + 截屏地形战术联动</button>
+              <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry 依次查看 category='research'、'envoys' 和 'combat'，给我科技/市政/政策卡排期、城邦使者与战线建议。">🔬 科技政策排期 · 使者 · 战况</button>
               <button class="btn quick-btn" data-prompt="/usage">📈 查看 Pro 额度 (/usage)</button>
             </div>
+            <div class="item-meta">💡 联机回合内随时在游戏里保存一次存档，即可零 Mod 立刻刷新 .Civ6Save 城市解包数据。</div>
           </div>
 
           <div class="card">
@@ -1230,9 +1231,9 @@
         const s = data.sources || {};
         const items = [
           { name: "原生日志", st: s.logs },
+          { name: "存档解包", st: s.saves },
+          { name: "Lua 实况", st: s.observer },
           { name: "实时截屏", st: s.screen },
-          { name: "存档头信息", st: s.saves },
-          { name: "UI 观测 Mod", st: s.observer },
           { name: "FireTuner", st: s.tuner },
         ];
         $("sourcesList").innerHTML = items.map(({ name, st }) => {
@@ -1340,8 +1341,8 @@
             if (mid && mid !== "live") extra.push(`归档对局 ${mid}`);
             if (tt) extra.push(`第 ${tt} 回合（时间轴）`);
             prompt = extra.length
-              ? `调用 civ6 的 get_mp_advisor_briefing 分析【${extra.join(" · ")}】的局势，并给出 3 条最关键的策略建议。`
-              : "调用 civ6 的 get_mp_advisor_briefing 分析我当前回合局势，并给出 3 条最优先的操作建议。";
+              ? `先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='research') 获取【${extra.join(" · ")}】的全量量化账本（不要仅凭猜测），给出 3 条最关键的策略建议。`
+              : "先调用 civ6 的 get_mp_advisor_briefing（融合最新 .Civ6Save 存档解包、全部城市队列、科技市政政策与原生日志），分析我当前回合局势并给出 3 条最优先的具体建议。";
           }
           if (!prompt) return;
           sendTerminalInput(prompt + "\r");

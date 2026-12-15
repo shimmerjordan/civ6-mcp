@@ -31,12 +31,19 @@ from civ_mcp.sources.matches import (
     save_active_context,
 )
 from civ_mcp.sources.observer import format_observer_snapshot, read_observer_state
-from civ_mcp.sources.saves import format_save_timeline, list_save_metadata
+from civ_mcp.sources.saves import (
+    DeepSaveSnapshot,
+    format_save_inspection,
+    format_save_timeline,
+    list_save_metadata,
+    parse_save_deep,
+)
 from civ_mcp.sources.screen import VALID_REGIONS, CaptureResult, capture_game_screen_sync
 
 __all__ = [
     "ActiveAdvisorContext",
     "CaptureResult",
+    "DeepSaveSnapshot",
     "MatchArchiveMeta",
     "VALID_REGIONS",
     "archive_current_match",
@@ -46,6 +53,7 @@ __all__ = [
     "format_log_telemetry",
     "format_matches_and_turns",
     "format_observer_snapshot",
+    "format_save_inspection",
     "format_save_timeline",
     "format_sources_status",
     "get_available_turns",
@@ -53,6 +61,7 @@ __all__ = [
     "list_archived_matches",
     "list_save_metadata",
     "load_active_context",
+    "parse_save_deep",
     "probe_all_sources",
     "read_observer_state",
     "rename_archived_match",

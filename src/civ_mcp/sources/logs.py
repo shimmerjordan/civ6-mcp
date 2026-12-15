@@ -216,6 +216,61 @@ class WorldCongressEvent:
     target: str
 
 
+@dataclass(frozen=True)
+class EnvoyEvent:
+    """Envoy placement & suzerain bonus event from ``Game_Influence.csv``."""
+
+    turn: int
+    event: str
+    origin_pid: int
+    dest_pid: int
+    total_tokens: int
+
+
+@dataclass(frozen=True)
+class ReligionEvent:
+    """Pantheon & religion belief / city adoption from ``Game_Religion.csv``."""
+
+    turn: int
+    player_id: int
+    action: str
+    belief: str
+    city_key: str
+    city_name: str
+
+
+@dataclass(frozen=True)
+class EraCommemorationRow:
+    """Era dedication / commemoration or historic moment from ``DynamicEmpires.csv``."""
+
+    turn: int
+    era: str
+    civ_desc: str
+    detail: str
+    extra: str = ""
+
+
+@dataclass(frozen=True)
+class LocalResearchState:
+    """Local player's owned & researchable techs, civics, and unlocked policies."""
+
+    tech_turn: int | None = None
+    owned_techs: tuple[str, ...] = ()
+    available_techs: tuple[tuple[str, int, str, float], ...] = ()  # (name, turns, boost, score)
+    civic_turn: int | None = None
+    available_civics: tuple[tuple[str, int, float], ...] = ()  # (name, turns, score)
+    unlocked_policies: tuple[tuple[str, float], ...] = ()  # (name, score)
+
+
+@dataclass(frozen=True)
+class LocalUnitOpsState:
+    """Local player's active unit instances & live mid-turn operations from ``UnitOperations.log``."""
+
+    latest_turn: int | None = None
+    roster_counts: tuple[tuple[str, int], ...] = ()  # (unit_name, distinct_instance_count)
+    recent_ops: tuple[tuple[int, str, int, str], ...] = ()  # (turn, unit_name, unit_id, op_name)
+
+
 @dataclass
 class LogTelemetrySnapshot:
     """Aggregated read-only snapshot from native Civ 6 logs."""
@@ -245,6 +300,12 @@ class LogTelemetrySnapshot:
     world_congress: list[WorldCongressEvent]
     available_turns: tuple[int, ...] = ()
     as_of_turn: int | None = None
+    envoys: list[EnvoyEvent] = field(default_factory=list)
+    religion_events: list[ReligionEvent] = field(default_factory=list)
+    era_events: list[EraCommemorationRow] = field(default_factory=list)
+    war_weariness: dict[tuple[int, int], int] = field(default_factory=dict)
+    local_research: LocalResearchState | None = None
+    local_units: LocalUnitOpsState | None = None
 
 
 def _safe_int(val: str, default: int = 0) -> int:
@@ -284,6 +345,10 @@ def _clean_item(raw: str) -> str:
         "PROJECT_",
         "TECH_",
         "CIVIC_",
+        "POLICY_",
+        "COMMEMORATION_",
+        "BELIEF_",
+        "LOC_MOMENT_",
         "GREAT_PERSON_INDIVIDUAL_",
         "GREAT_PERSON_CLASS_",
         "LOC_GOVERNOR_",
@@ -815,6 +880,248 @@ def read_world_congress(logs_dir: Path) -> list[WorldCongressEvent]:
     return events
 
 
+def read_envoys(logs_dir: Path) -> list[EnvoyEvent]:
+    rows = _read_csv_rows(logs_dir / "Game_Influence.csv")
+    events: list[EnvoyEvent] = []
+    for row in rows[1:]:
+        if len(row) < 5 or not row[0].isdigit():
+            continue
+        events.append(
+            EnvoyEvent(
+                turn=_safe_int(row[0]),
+                event=row[1].strip(),
+                origin_pid=_safe_int(row[2], -1),
+                dest_pid=_safe_int(row[3], -1),
+                total_tokens=_safe_int(row[4], 0),
+            )
+        )
+    return events
+
+
+def read_religion_events(logs_dir: Path) -> list[ReligionEvent]:
+    rows = _read_csv_rows(logs_dir / "Game_Religion.csv")
+    events: list[ReligionEvent] = []
+    for row in rows[1:]:
+        if len(row) < 5 or not row[0].isdigit():
+            continue
+        ckey = row[4].strip()
+        events.append(
+            ReligionEvent(
+                turn=_safe_int(row[0]),
+                player_id=_safe_int(row[1], -1),
+                action=row[2].strip(),
+                belief=_clean_item(row[3]) if row[3].strip() not in ("N/A", "") else "",
+                city_key=ckey,
+                city_name=_clean_city(ckey) if ckey not in ("N/A", "") else "",
+            )
+        )
+    return events
+
+
+def read_dynamic_empires(logs_dir: Path) -> list[EraCommemorationRow]:
+    rows = _read_csv_rows(logs_dir / "DynamicEmpires.csv")
+    events: list[EraCommemorationRow] = []
+    for row in rows[1:]:
+        if len(row) < 4 or not row[0].isdigit():
+            continue
+        era_s = _clean_item(row[1].replace("LOC_ERA_", "").replace("_NAME", ""))
+        civ_s = row[2].replace("LOC_CIVILIZATION_", "").replace("_DESCRIPTION", "").replace("_", " ").title()
+        det_s = _clean_item(row[3])
+        ext_s = row[4].strip() if len(row) > 4 else ""
+        events.append(
+            EraCommemorationRow(
+                turn=_safe_int(row[0]),
+                era=era_s,
+                civ_desc=civ_s,
+                detail=det_s,
+                extra=ext_s,
+            )
+        )
+    return events
+
+
+def read_war_weariness(logs_dir: Path) -> dict[tuple[int, int], int]:
+    rows = _read_csv_rows(logs_dir / "Player_WarWeariness.csv")
+    totals: dict[tuple[int, int], int] = {}
+    for row in rows[1:]:
+        if len(row) < 4 or not row[0].lstrip("-").isdigit():
+            continue
+        pa = _safe_int(row[0], -1)
+        pb = _safe_int(row[1], -1)
+        val = _safe_int(row[3], 0)
+        if pa >= 0 and pb >= 0:
+            if val <= 0:
+                totals.pop((pa, pb), None)
+            else:
+                totals[(pa, pb)] = val
+    return totals
+
+
+def read_local_research_state(
+    logs_dir: Path,
+    local_pid: int | None,
+    cutoff_turn: int | None = None,
+) -> LocalResearchState | None:
+    """Fast player-filtered reader for ``AI_Research.csv`` and ``AI_GovtPolicies.csv``."""
+    if local_pid is None or local_pid < 0:
+        return None
+    pid_token = f", {local_pid},"
+
+    # 1. AI_Research.csv (owned techs & researchable next techs with exact turns & boost)
+    tech_turn: int | None = None
+    tech_rows_by_turn: dict[int, list[tuple[str, str, int, float]]] = {}
+    r_path = logs_dir / "AI_Research.csv"
+    if r_path.exists():
+        try:
+            with r_path.open("r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if pid_token not in line:
+                        continue
+                    parts = [p.strip() for p in line.split(",")]
+                    if len(parts) < 7 or not parts[0].isdigit() or _safe_int(parts[1], -1) != local_pid:
+                        continue
+                    t = int(parts[0])
+                    if cutoff_turn is not None and t > cutoff_turn:
+                        continue
+                    tech_name = _clean_item(parts[3])
+                    score = _safe_float(parts[4])
+                    boost = parts[5]
+                    turns_left = _safe_int(parts[6], -1)
+                    tech_rows_by_turn.setdefault(t, []).append((tech_name, boost, turns_left, score))
+        except OSError:
+            pass
+
+    owned_techs: list[str] = []
+    avail_techs: list[tuple[str, int, str, float]] = []
+    if tech_rows_by_turn:
+        tech_turn = max(tech_rows_by_turn)
+        seen_owned: set[str] = set()
+        seen_avail: dict[str, tuple[str, int, str, float]] = {}
+        for t_name, boost, t_left, sc in tech_rows_by_turn[tech_turn]:
+            if boost == "OWNED" or t_left < 0:
+                if t_name not in seen_owned:
+                    seen_owned.add(t_name)
+                    owned_techs.append(t_name)
+            elif t_left >= 1:
+                seen_avail[t_name] = (t_name, t_left, boost, sc)
+        avail_techs = sorted(seen_avail.values(), key=lambda x: (x[1], -x[3]))
+
+    # 2. AI_GovtPolicies.csv (available civics with turns & unlocked policy cards)
+    civic_turn: int | None = None
+    civic_by_turn: dict[int, list[tuple[str, int, float]]] = {}
+    policy_by_turn: dict[int, list[tuple[str, float]]] = {}
+    g_path = logs_dir / "AI_GovtPolicies.csv"
+    if g_path.exists():
+        try:
+            with g_path.open("r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if pid_token not in line:
+                        continue
+                    parts = [p.strip() for p in line.split(",")]
+                    if len(parts) < 5 or not parts[0].isdigit() or _safe_int(parts[1], -1) != local_pid:
+                        continue
+                    t = int(parts[0])
+                    if cutoff_turn is not None and t > cutoff_turn:
+                        continue
+                    act = parts[2]
+                    item_name = _clean_item(parts[3])
+                    score = _safe_float(parts[4])
+                    if act == "Civic" and len(parts) >= 6:
+                        t_left = _safe_int(parts[5], -1)
+                        if t_left >= 1:
+                            civic_by_turn.setdefault(t, []).append((item_name, t_left, score))
+                    elif act == "Policies":
+                        policy_by_turn.setdefault(t, []).append((item_name, score))
+        except OSError:
+            pass
+
+    avail_civics: list[tuple[str, int, float]] = []
+    unlocked_policies: list[tuple[str, float]] = []
+    all_c_turns = set(civic_by_turn) | set(policy_by_turn)
+    if all_c_turns:
+        civic_turn = max(all_c_turns)
+        c_dedup = {c[0]: c for c in civic_by_turn.get(civic_turn, [])}
+        avail_civics = sorted(c_dedup.values(), key=lambda x: (x[1], -x[2]))
+        p_dedup = {p[0]: p for p in policy_by_turn.get(civic_turn, [])}
+        unlocked_policies = sorted(p_dedup.values(), key=lambda x: -x[1])
+
+    if not (owned_techs or avail_techs or avail_civics or unlocked_policies):
+        return None
+    return LocalResearchState(
+        tech_turn=tech_turn,
+        owned_techs=tuple(owned_techs),
+        available_techs=tuple(avail_techs),
+        civic_turn=civic_turn,
+        available_civics=tuple(avail_civics),
+        unlocked_policies=tuple(unlocked_policies),
+    )
+
+
+_UNIT_OP_RE = re.compile(
+    r"^\s*(\d+),\s*Adding,\s*(\d+),\s*([A-Z0-9_]+)\s*\((\d+)\),\s*([A-Z0-9_]+)"
+)
+
+
+def read_local_unit_operations(
+    logs_dir: Path,
+    local_pid: int | None,
+    cutoff_turn: int | None = None,
+    recent_window: int = 5,
+) -> LocalUnitOpsState | None:
+    """Extract active unit roster & live mid-turn unit commands from ``UnitOperations.log``."""
+    if local_pid is None or local_pid < 0:
+        return None
+    u_path = logs_dir / "UnitOperations.log"
+    if not u_path.exists():
+        return None
+
+    pid_marker = f", Adding, {local_pid},"
+    ops: list[tuple[int, str, int, str]] = []
+    try:
+        with u_path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if pid_marker not in line:
+                    continue
+                m = _UNIT_OP_RE.match(line)
+                if not m:
+                    continue
+                t = int(m.group(1))
+                pid = int(m.group(2))
+                if pid != local_pid:
+                    continue
+                if cutoff_turn is not None and t > cutoff_turn:
+                    continue
+                utype = _clean_item(m.group(3))
+                uid = int(m.group(4))
+                op_name = m.group(5).replace("UNITOPERATION_", "").replace("_", " ").title()
+                ops.append((t, utype, uid, op_name))
+    except OSError:
+        return None
+
+    if not ops:
+        return None
+
+    max_t = max(o[0] for o in ops)
+    min_roster_t = max(1, max_t - max(1, recent_window))
+    # Active distinct unit instances seen in [min_roster_t..max_t]
+    unit_id_to_type: dict[int, str] = {}
+    for t, utype, uid, _ in ops:
+        if t >= min_roster_t:
+            unit_id_to_type[uid] = utype
+
+    counts: dict[str, int] = {}
+    for utype in unit_id_to_type.values():
+        counts[utype] = counts.get(utype, 0) + 1
+    roster = tuple(sorted(counts.items(), key=lambda x: (-x[1], x[0])))
+
+    latest_ops = tuple(o for o in ops if o[0] >= max(1, max_t - 1))[-30:]
+    return LocalUnitOpsState(
+        latest_turn=max_t,
+        roster_counts=roster,
+        recent_ops=latest_ops,
+    )
+
+
 def resolve_local_player(
     players: dict[int, PlayerIdentity],
     *,
@@ -857,9 +1164,12 @@ def resolve_local_player(
 
     if len(humans) > 1:
         if save_header_civ:
-            for h in humans:
-                if h.civ_type == save_header_civ:
-                    return h, True
+            matching_humans = [h for h in humans if h.civ_type == save_header_civ]
+            if len(matching_humans) == 1:
+                # Save actor header uniquely identifies the local saving player!
+                return matching_humans[0], False
+            if matching_humans:
+                return matching_humans[0], True
         return humans[0], True
 
     # Fallback: Player 0
@@ -949,6 +1259,10 @@ def read_log_telemetry(
     great_people = read_great_people(ldir)
     governors = read_governors(ldir)
     world_congress = read_world_congress(ldir)
+    envoys = read_envoys(ldir)
+    religion_events = read_religion_events(ldir)
+    era_events = read_dynamic_empires(ldir)
+    war_weariness = {} if cutoff is not None else read_war_weariness(ldir)
 
     if cutoff is not None:
         diplomacy_events = [e for e in diplomacy_events if e.turn <= cutoff]
@@ -960,6 +1274,13 @@ def read_log_telemetry(
         great_people = [g for g in great_people if g.turn <= cutoff]
         governors = [g for g in governors if g.turn <= cutoff]
         world_congress = [w for w in world_congress if w.turn <= cutoff]
+        envoys = [e for e in envoys if e.turn <= cutoff]
+        religion_events = [r for r in religion_events if r.turn <= cutoff]
+        era_events = [e for e in era_events if e.turn <= cutoff]
+
+    local_pid = local_player.player_id if local_player else None
+    local_research = read_local_research_state(ldir, local_pid, cutoff)
+    local_units = read_local_unit_operations(ldir, local_pid, cutoff)
 
     met_ids = compute_met_players(
         diplomacy_events,
@@ -1007,6 +1328,12 @@ def read_log_telemetry(
         world_congress=world_congress,
         available_turns=all_turns,
         as_of_turn=cutoff,
+        envoys=envoys,
+        religion_events=religion_events,
+        era_events=era_events,
+        war_weariness=war_weariness,
+        local_research=local_research,
+        local_units=local_units,
     )
 
 
@@ -1153,7 +1480,87 @@ def known_local_cities(
         for gv in snap.governors:
             if gv.owner_civ == snap.local_player.civ_type and gv.city_key != "NO CITY":
                 owned.add(gv.city_name.lower())
+        # Religion adoption events triggered on Player's own founding cities (e.g. Adopt Pantheon)
+        for rv in snap.religion_events:
+            if (
+                rv.player_id == snap.local_player.player_id
+                and rv.city_name
+                and rv.action in ("Adopt Pantheon", "Found Religion")
+            ):
+                owned.add(rv.city_name.lower())
     return owned
+
+
+def resolve_save_owned_cities_for_local(
+    snap: LogTelemetrySnapshot,
+    saves_dir: Path | None = None,
+) -> tuple[set[str], dict[str, tuple[int, int]]]:
+    """Cross-reference the latest matching ``.Civ6Save`` to unlock ALL local city names & coordinates."""
+    from civ_mcp.sources.saves import (
+        list_save_metadata,
+        map_save_clusters_to_pids,
+        parse_save_deep,
+    )
+
+    if not snap.available or snap.local_player is None:
+        return set(), {}
+    saves = list_save_metadata(saves_root=saves_dir, mode="all", limit=5)
+    if not saves:
+        return set(), {}
+
+    # Pick a save whose turn aligns with our active log window (avoid mismatched older games)
+    target_t = snap.latest_turn
+    chosen = None
+    for sv in saves:
+        if sv.turn is not None and target_t is not None and abs(sv.turn - target_t) <= 3:
+            chosen = sv
+            break
+    if chosen is None:
+        return set(), {}
+
+    try:
+        deep = parse_save_deep(chosen.path, saves_dir)
+    except OSError:
+        return set(), {}
+
+    anchors: dict[int, set[str]] = {}
+    city_latest_owner: dict[str, int] = {}
+    for gv in snap.governors:
+        pid = snap.civ_to_pid.get(gv.owner_civ)
+        if pid is not None and gv.city_key != "NO CITY":
+            city_latest_owner[gv.city_name] = pid
+    for cname, pid in city_latest_owner.items():
+        anchors.setdefault(pid, set()).add(cname)
+    for rv in snap.religion_events:
+        if rv.city_name and rv.action in ("Adopt Pantheon", "Found Religion"):
+            anchors.setdefault(rv.player_id, set()).add(rv.city_name)
+
+    counts: dict[int, int] = {}
+    cs_names: dict[int, str] = {}
+    max_log_t = snap.latest_turn or 0
+    for pid, p in snap.players.items():
+        if p.is_city_state:
+            cs_names[pid] = p.display_civ
+        st = latest_stat_for_civ(snap, p.civ_type)
+        if st is not None:
+            counts[pid] = st.num_cities if st.turn >= max_log_t - 1 else 0
+
+    ordered_pids = sorted(pid for pid, p in snap.players.items() if not p.is_free_cities)
+    by_pid = map_save_clusters_to_pids(
+        deep,
+        anchor_cities_by_pid=anchors,
+        expected_counts_by_pid=counts,
+        known_pids_ordered=ordered_pids,
+        civ_names_by_pid=cs_names,
+    )
+    my_records = by_pid.get(snap.local_player.player_id, ())
+    names = {c.city_name.lower() for c in my_records}
+    coords = {
+        c.city_name.lower(): (c.x, c.y)
+        for c in my_records
+        if c.x is not None and c.y is not None
+    }
+    return names, coords
 
 
 def format_log_telemetry(
@@ -1317,7 +1724,12 @@ def format_log_telemetry(
 
     if cat == "builds":
         min_turn = max(1, turn - max(1, recent_turns) + 1)
-        owned_cities = known_local_cities(snap, known_cities)
+        save_cities: set[str] = set()
+        save_coords: dict[str, tuple[int, int]] = {}
+        if eff_match == "live" and logs_dir is None:
+            save_cities, save_coords = resolve_save_owned_cities_for_local(snap)
+        merged_known = set(known_cities or set()) | save_cities
+        owned_cities = known_local_cities(snap, merged_known)
         latest_per_city: dict[str, CityBuildRow] = {}
         for b in snap.city_builds:
             if b.turn < min_turn:
@@ -1328,18 +1740,28 @@ def format_log_telemetry(
         if not latest_per_city:
             if sc != "all":
                 lines.append(
-                    "No confirmed local-player cities matched in City_BuildQueue.csv under fair-play scope "
-                    "(City_BuildQueue.csv omits owner IDs; cities are confirmed via Governors.csv or the optional UI Observer Mod). "
-                    "Use capture_game_screen(region='unit_or_city_panel') or install the UI Observer Mod for full city queues."
+                    "No confirmed local-player cities matched in City_BuildQueue.csv under fair-play scope. "
+                    "Press Ctrl+S / Quick Save in-game so inspect_save_file() can map all your cities from .Civ6Save, "
+                    "or use capture_game_screen(region='unit_or_city_panel')."
                 )
             else:
                 lines.append("No recent build queue entries found.")
         else:
             for b in sorted(latest_per_city.values(), key=lambda x: x.city_name):
                 rem = max(0.0, b.production_needed - b.current_production)
-                eta = f"~{max(1, int((rem + b.production_added - 0.01) // b.production_added))}t" if b.production_added > 0 else "?"
+                eta = (
+                    "done"
+                    if rem <= 0
+                    else (
+                        f"~{max(1, int((rem + b.production_added - 0.01) // b.production_added))}t"
+                        if b.production_added > 0
+                        else "?"
+                    )
+                )
+                xy = save_coords.get(b.city_name.lower())
+                xy_s = f" @({xy[0]},{xy[1]})" if xy else ""
                 lines.append(
-                    f"  - [T{b.turn}] {b.city_name}: {b.current_item} "
+                    f"  - [T{b.turn}] {b.city_name}{xy_s}: {b.current_item} "
                     f"({b.current_production:.1f}/{b.production_needed:.0f}, +{b.production_added:.1f}/t, ETA {eta})"
                 )
         return "\n".join(lines)
@@ -1466,8 +1888,111 @@ def format_log_telemetry(
             lines.append("No World Congress events recorded yet.")
         return "\n".join(lines)
 
+    if cat in ("research", "techs", "civics", "policies"):
+        lr = snap.local_research
+        if lr is None:
+            lines.append("No local research/civic/policy rows found in AI_Research.csv / AI_GovtPolicies.csv.")
+            return "\n".join(lines)
+        if lr.owned_techs:
+            lines.append(f"Owned Technologies ({len(lr.owned_techs)}, as of T{lr.tech_turn}): {', '.join(lr.owned_techs)}")
+        if lr.available_techs:
+            lines.append(f"\nResearchable Next Technologies (as of T{lr.tech_turn}):")
+            for t_name, t_left, boost, _ in lr.available_techs[:14]:
+                b_tag = f" [{boost}]" if boost and boost != "UNBOOSTED" else ""
+                lines.append(f"  - {t_name}: {t_left}t{b_tag}")
+        if lr.available_civics:
+            lines.append(f"\nAvailable Next Civics (as of T{lr.civic_turn}):")
+            for c_name, t_left, _ in lr.available_civics[:12]:
+                lines.append(f"  - {c_name}: {t_left}t")
+        if lr.unlocked_policies:
+            top_p = ", ".join(p_name for p_name, _ in lr.unlocked_policies[:24])
+            lines.append(f"\nUnlocked Policy Cards ({len(lr.unlocked_policies)} total, top-ranked): {top_p}")
+        return "\n".join(lines)
+
+    if cat == "units":
+        lu = snap.local_units
+        if lu is None:
+            lines.append("No local unit operations recorded in UnitOperations.log yet.")
+            return "\n".join(lines)
+        roster_s = ", ".join(f"{u} x{cnt}" for u, cnt in lu.roster_counts)
+        lines.append(f"Active Local Units Seen Recently (up to T{lu.latest_turn}): {roster_s}")
+        if lu.recent_ops:
+            lines.append("\nRecent / Live Mid-Turn Unit Commands:")
+            for t_op, utype, uid, op_name in lu.recent_ops[-20:]:
+                lines.append(f"  - [T{t_op}] {utype} (#{uid}): {op_name}")
+        return "\n".join(lines)
+
+    if cat in ("envoys", "city_states"):
+        # Compute latest envoy totals per (origin_pid, dest_pid)
+        latest_envoys: dict[tuple[int, int], tuple[int, int, bool]] = {}
+        for ev in snap.envoys:
+            is_suzerain_bonus = "Unique Bonus" in ev.event
+            prev = latest_envoys.get((ev.origin_pid, ev.dest_pid))
+            had_bonus = prev[2] if prev else False
+            latest_envoys[(ev.origin_pid, ev.dest_pid)] = (
+                ev.turn,
+                max(ev.total_tokens, prev[1] if prev else 0),
+                had_bonus or is_suzerain_bonus,
+            )
+        shown = 0
+        for (opid, dpid), (t_ev, toks, bonus) in sorted(
+            latest_envoys.items(), key=lambda x: (-x[1][1], x[0][1])
+        ):
+            if sc != "all" and opid != local_pid:
+                continue
+            cs_lbl = _player_label(snap, dpid)
+            who_s = f"{_player_label(snap, opid)} -> " if sc == "all" else ""
+            suz_s = " [Suzerain Bonus Active]" if bonus else ""
+            lines.append(f"  - [T{t_ev}] {who_s}{cs_lbl}: {toks} envoy(s){suz_s}")
+            shown += 1
+        if shown == 0:
+            lines.append("No matching city-state envoy records found in Game_Influence.csv.")
+        return "\n".join(lines)
+
+    if cat in ("empire_extra", "religion", "era"):
+        # Era commemorations / moments
+        if local:
+            my_eras = [
+                e
+                for e in snap.era_events
+                if local.display_civ.lower() in e.civ_desc.lower() or sc == "all"
+            ]
+            if my_eras:
+                lines.append("Era Commemorations & Historic Moments:")
+                for e in my_eras[-12:]:
+                    who = f"[{e.civ_desc}] " if sc == "all" else ""
+                    ext = f" (+{e.extra} Era Score)" if e.extra.isdigit() else (f" ({e.extra})" if e.extra else "")
+                    lines.append(f"  - [T{e.turn}, {e.era}] {who}{e.detail}{ext}")
+        # Religion beliefs
+        my_rel = [
+            r
+            for r in snap.religion_events
+            if (sc == "all" or r.player_id == local_pid) and (r.belief or "Found" in r.action)
+        ]
+        if my_rel:
+            lines.append("\nPantheon & Religion Beliefs:")
+            for r in my_rel[-12:]:
+                who = f"{_player_label(snap, r.player_id)}: " if sc == "all" else ""
+                city_s = f" @ {r.city_name}" if r.city_name else ""
+                bel_s = f" — {r.belief}" if r.belief else ""
+                lines.append(f"  - [T{r.turn}] {who}{r.action}{bel_s}{city_s}")
+        # War weariness
+        if snap.war_weariness and local_pid is not None:
+            my_ww = [
+                (other, val)
+                for (pa, other), val in snap.war_weariness.items()
+                if pa == local_pid
+            ]
+            if my_ww:
+                lines.append("\nActive War Weariness:")
+                for other, val in sorted(my_ww, key=lambda x: -x[1]):
+                    lines.append(f"  - vs {_player_label(snap, other)}: {val}")
+        if len(lines) == 2:
+            lines.append("No era commemoration, religion belief, or war weariness entries found.")
+        return "\n".join(lines)
+
     return (
         f"Unknown category '{category}'. Choose one of: "
-        "stats, trends, scores, players, builds, combat, diplomacy, deals, "
-        "trade, boosts, great_people, governors, world_congress."
+        "stats, trends, scores, players, builds, research, units, envoys, empire_extra, "
+        "combat, diplomacy, deals, trade, boosts, great_people, governors, world_congress."
     )

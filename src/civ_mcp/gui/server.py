@@ -574,12 +574,20 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                     ),
                 },
                 "observer": {
-                    "online": bundle.observer.latest_snapshot is not None,
+                    "online": bool(
+                        bundle.observer.latest_snapshot is not None
+                        or bundle.observer.native_lua.has_activity
+                    ),
                     "installed": bundle.observer.mod_installed,
                     "detail": (
-                        f"T{bundle.observer.latest_snapshot.get('turn', '?')} ({bundle.observer.snapshot_count} 条快照)"
+                        f"Mod T{bundle.observer.latest_snapshot.get('turn', '?')} ({bundle.observer.snapshot_count} 条快照)"
                         if bundle.observer.latest_snapshot is not None
-                        else ("已安装，等待游戏写入" if bundle.observer.mod_installed else "未安装（可选）")
+                        else (
+                            f"零 Mod 原生实况 ({len(bundle.observer.native_lua.active_trade_routes)} 条商路 · "
+                            f"{len(bundle.observer.native_lua.selected_city_coords)} 城坐标)"
+                            if bundle.observer.native_lua.has_activity
+                            else ("Mod 已安装，等待写入" if bundle.observer.mod_installed else "未安装可选 Mod")
+                        )
                     ),
                 },
                 "logs": {
@@ -603,7 +611,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
                 "saves": {
                     "online": sv is not None,
                     "detail": (
-                        f"{sv.name} ({sv.era or '?'} · {sv.difficulty or '?'} · {sv.game_speed or '?'})"
+                        f"T{sv.turn if sv.turn is not None else '?'} · {sv.name} ({sv.era or '?'} · {sv.difficulty or '?'})"
                         if sv is not None
                         else "未检测到存档"
                     ),

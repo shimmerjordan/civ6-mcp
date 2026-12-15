@@ -46,9 +46,18 @@ ARCHIVE_LOG_FILES = (
     "World_Congress.csv",
     "Game_Religion.csv",
     "Game_RandomEvents.csv",
+    "Game_Influence.csv",
+    "Player_WarWeariness.csv",
+    "DynamicEmpires.csv",
     "GameCoreAppConfig.log",
     "Lua.log",
     "net_connection_debug.log",
+)
+
+ARCHIVE_FILTERED_HUMAN_LOGS = (
+    "AI_Research.csv",
+    "AI_GovtPolicies.csv",
+    "UnitOperations.log",
 )
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_\-]+")
@@ -292,6 +301,30 @@ def archive_current_match(
                 copied += 1
             except OSError:
                 continue
+
+    # Compactly archive human-player rows from large research/policy/unit logs (~50KB vs 5MB!)
+    human_pids = {p.player_id for p in snap.human_players} or ({snap.local_player.player_id} if snap.local_player else {0})
+    csv_tokens = tuple(f", {pid}," for pid in sorted(human_pids))
+    uop_tokens = tuple(f", Adding, {pid}," for pid in sorted(human_pids))
+    for fname in ARCHIVE_FILTERED_HUMAN_LOGS:
+        src = src_logs / fname
+        if not src.exists() or not src.is_file():
+            continue
+        markers = uop_tokens if fname.endswith(".log") else csv_tokens
+        try:
+            kept: list[str] = []
+            with src.open("r", encoding="utf-8", errors="ignore") as f:
+                first = f.readline()
+                if first:
+                    kept.append(first)
+                for line in f:
+                    if any(tok in line for tok in markers):
+                        kept.append(line)
+            if len(kept) > 1:
+                (dest_logs / fname).write_text("".join(kept), encoding="utf-8")
+                copied += 1
+        except OSError:
+            continue
 
     if copied == 0:
         shutil.rmtree(dest, ignore_errors=True)
