@@ -27,7 +27,12 @@ from civ_mcp.advisor_tools import (
     TurnAdvisorCache,
     register_compact_advisor_tools,
 )
-from civ_mcp.auth import Civ6OAuthProvider, build_transport_security
+from civ_mcp.auth import (
+    BasicAuthToPostFormMiddleware,
+    Civ6OAuthProvider,
+    build_transport_security,
+    ensure_local_tls_cert,
+)
 from civ_mcp.game_over_watchdog import GameOverWatchdog
 from civ_mcp import narrate as nr
 from civ_mcp.prompts import register_advisor_prompts
@@ -66,7 +71,6 @@ from civ_mcp.sources import (
     ActiveAdvisorContext,
     build_advisor_briefing,
     capture_game_screen_sync,
-    delegate_analysis_to_gemini_cli,
     format_log_telemetry,
     format_matches_and_turns,
     format_observer_snapshot,
@@ -3367,47 +3371,6 @@ async def get_observer_snapshot(ctx: Context) -> str:
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def delegate_to_gemini_cli(
-    ctx: Context,
-    prompt: str,
-    include_briefing: bool = True,
-    categories: list[str] | None = None,
-    model: str | None = None,
-    player: str | None = None,
-    scope: str | None = None,
-    match_id: str | None = None,
-    turn: int | None = None,
-) -> str:
-    """Delegate heavy Civ 6 strategic analysis to the local Gemini CLI (`gemini -p`) using Gemini CLI's own OAuth quota.
-
-    Saves `agy` quota by offloading long multi-city build queue planning, tech/civic roadmaps,
-    multi-turn trend reviews, or combat post-mortems to Gemini CLI. Automatically injects the
-    fused Civ 6 advisor briefing (CSV logs + decompressed `.Civ6Save` cities + tech/policy tree
-    + live `Lua.log` events) via stdin so Gemini CLI answers in one fast call without recursive MCP overhead.
-
-    Args:
-        prompt: The strategic analysis question for Gemini CLI to answer.
-        include_briefing: Auto-attach the full fused Civ 6 advisor briefing on stdin (default True).
-        categories: Optional extra telemetry categories to attach, e.g. ["trends", "combat", "research", "builds"].
-        model: Optional Gemini CLI model (e.g. "gemini-2.5-pro", "gemini-3.5-flash", "auto").
-        player: Optional player ID, nickname, or civilization name to pin perspective.
-        scope: "fair" (default), "self", or "all".
-        match_id: Optional archived match ID (or "live").
-        turn: Optional turn number to time-travel to.
-    """
-    return await delegate_analysis_to_gemini_cli(
-        prompt=prompt,
-        include_briefing=include_briefing,
-        categories=categories,
-        model=model,
-        player=player,
-        scope=scope,
-        match_id=match_id,
-        turn=turn if (turn is not None and turn >= 1) else None,
-    )
-
-
-@mcp.tool(annotations=READ_ONLY)
 async def list_matches_and_turns(ctx: Context) -> str:
     """List the live Civ 6 match, archived historical matches, save folders, and active turn context.
 
@@ -3545,8 +3508,11 @@ def build_streamable_http_app(
     profile: str = "compact",
     host: str = "127.0.0.1",
     port: int = 8765,
+    scheme: str = "http",
     public_url: str | None = None,
     passcode: str | None = None,
+    client_id: str | None = None,
+    client_secret: str | None = None,
     enable_auth: bool = True,
     allow_localhost_redirects: bool = True,
     allowed_redirect_hosts: set[str] | None = None,
@@ -3554,8 +3520,8 @@ def build_streamable_http_app(
 ) -> tuple[Any, Civ6OAuthProvider | None, MCPServer]:
     """Build a Streamable HTTP Starlette ASGI app (``/mcp``) with optional OAuth 2.0.
 
-    Intended for official Gemini App "Connected Apps -> Custom apps" via an
-    on-demand HTTPS tunnel (Tailscale Funnel or Cloudflare Tunnel).
+    Supports both local/LAN HTTPS (self-signed TLS) and public HTTPS tunnels,
+    with pre-registered OAuth ``client_id`` + ``client_secret`` as well as RFC 7591 DCR.
     """
     from starlette.responses import JSONResponse
     from starlette.routing import Route
@@ -3564,14 +3530,17 @@ def build_streamable_http_app(
     if eff_profile not in ("compact", "readonly"):
         eff_profile = "compact"
 
+    eff_scheme = "https" if scheme.strip().lower() == "https" else "http"
     connect_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-    issuer = (public_url or f"http://{connect_host}:{port}").rstrip("/")
+    issuer = (public_url or f"{eff_scheme}://{connect_host}:{port}").rstrip("/")
     oauth_provider: Civ6OAuthProvider | None = None
     auth_settings = None
     if enable_auth:
         oauth_provider = Civ6OAuthProvider(
             issuer_url=issuer,
             passcode=passcode,
+            client_id=client_id,
+            client_secret=client_secret,
             allowed_redirect_hosts=allowed_redirect_hosts,
             allow_localhost_redirects=allow_localhost_redirects,
         )
@@ -3608,10 +3577,12 @@ def build_streamable_http_app(
             {
                 "status": "ok",
                 "profile": eff_profile,
+                "scheme": "https" if issuer.startswith("https://") else "http",
                 "host": host,
                 "port": port,
                 "mcp_url": f"{issuer}/mcp",
                 "oauth_enabled": bool(oauth_provider is not None),
+                "client_id": oauth_provider.static_client_id if oauth_provider is not None else None,
                 "tools": sorted(t.name for t in http_mcp._tool_manager.list_tools()),
             }
         )
@@ -3619,6 +3590,10 @@ def build_streamable_http_app(
     app.routes.append(Route("/health", endpoint=_health, methods=["GET"]))
     if oauth_provider is not None:
         app.routes.extend(oauth_provider.create_login_routes())
+        app.add_middleware(
+            BasicAuthToPostFormMiddleware,
+            static_client_id=oauth_provider.static_client_id,
+        )
 
     return app, oauth_provider, http_mcp
 
@@ -3695,6 +3670,31 @@ def main():
         help="Strong passcode for OAuth /oauth/login consent page (default: CIV_MCP_OAUTH_PASSCODE or random)",
     )
     parser.add_argument(
+        "--client-id",
+        default=None,
+        help="Static pre-registered OAuth Client ID (default: CIV_MCP_OAUTH_CLIENT_ID or auto-generated)",
+    )
+    parser.add_argument(
+        "--client-secret",
+        default=None,
+        help="Static pre-registered OAuth Client Secret (default: CIV_MCP_OAUTH_CLIENT_SECRET or auto-generated)",
+    )
+    parser.add_argument(
+        "--ssl-self-signed",
+        action="store_true",
+        help="Serve native local/LAN HTTPS using an auto-generated self-signed TLS certificate",
+    )
+    parser.add_argument(
+        "--ssl-certfile",
+        default=None,
+        help="Path to PEM TLS certificate file for native HTTPS",
+    )
+    parser.add_argument(
+        "--ssl-keyfile",
+        default=None,
+        help="Path to PEM TLS private key file for native HTTPS",
+    )
+    parser.add_argument(
         "--no-auth",
         action="store_true",
         help="Disable OAuth on local loopback testing ONLY (refused when --public-url is remote)",
@@ -3734,32 +3734,60 @@ def main():
             )
             raise SystemExit(2)
 
+    ssl_certfile: str | None = args.ssl_certfile
+    ssl_keyfile: str | None = args.ssl_keyfile
+    if args.ssl_self_signed and not (ssl_certfile and ssl_keyfile):
+        from civ_mcp.sources.paths import get_data_dir
+
+        cert_p, key_p = ensure_local_tls_cert(
+            get_data_dir() / "certs",
+            extra_ips=[args.host],
+        )
+        ssl_certfile = str(cert_p)
+        ssl_keyfile = str(key_p)
+
+    local_scheme = "https" if (ssl_certfile and ssl_keyfile) else "http"
+
     app, oauth_provider, _ = build_streamable_http_app(
         profile=eff_profile,
         host=args.host,
         port=args.port,
+        scheme=local_scheme,
         public_url=args.public_url,
         passcode=args.passcode,
+        client_id=args.client_id,
+        client_secret=args.client_secret,
         enable_auth=not args.no_auth,
         stateless_http=args.stateless_http,
     )
 
-    endpoint_base = (args.public_url or f"http://{args.host}:{args.port}").rstrip("/")
+    connect_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    endpoint_base = (args.public_url or f"{local_scheme}://{connect_host}:{args.port}").rstrip("/")
     print(
         f"\n============================================================\n"
         f"  Civ 6 MCP Advisor (Streamable HTTP | profile={eff_profile})\n"
-        f"  Local Bind : http://{args.host}:{args.port}/mcp\n"
-        f"  MCP URL    : {endpoint_base}/mcp\n"
+        f"  Local Bind   : {local_scheme}://{args.host}:{args.port}/mcp\n"
+        f"  MCP URL      : {endpoint_base}/mcp\n"
+        + (f"  TLS Cert     : {ssl_certfile}\n" if ssl_certfile else "")
         + (
-            f"  OAuth Login: {endpoint_base}/oauth/login\n"
-            f"  Passcode   : {oauth_provider.passcode}\n"
-            f"  Whitelist  : {', '.join(sorted(oauth_provider.allowed_redirect_hosts))}\n"
+            f"  OAuth Login  : {endpoint_base}/oauth/login\n"
+            f"  Client ID    : {oauth_provider.static_client_id}\n"
+            f"  Client Secret: {oauth_provider.static_client_secret}\n"
+            f"  Passcode     : {oauth_provider.passcode}\n"
+            f"  Whitelist    : {', '.join(sorted(oauth_provider.allowed_redirect_hosts))}\n"
             if oauth_provider is not None
-            else "  OAuth      : DISABLED (loopback test mode only)\n"
+            else "  OAuth        : DISABLED (local test mode only)\n"
         )
         + "============================================================\n",
         file=sys.stderr,
         flush=True,
     )
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        ssl_certfile=ssl_certfile,
+        ssl_keyfile=ssl_keyfile,
+    )

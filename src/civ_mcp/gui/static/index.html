@@ -446,7 +446,7 @@
       <div class="brand">🏛️ Civ6 Advisor</div>
       <span id="modeBadge" class="badge badge-ro">只读顾问</span>
       <span id="turnBadge" class="badge badge-turn">T?</span>
-      <span id="httpMcpBadge" class="badge badge-http-off" title="点击打开本地 HTTP MCP 配置（仅本地/局域网 IP + 端口，不暴露公网）">🌐 HTTP 未启</span>
+      <span id="httpMcpBadge" class="badge badge-http-off" title="点击打开外部 MCP HTTPS / OAuth 服务配置">🔒 MCP 未启</span>
 
       <div class="spacer"></div>
 
@@ -458,11 +458,7 @@
       </div>
 
       <button id="toggleSidebarBtn" class="btn active" title="折叠或展开左侧管理面板">☰ 面板</button>
-      <div class="seg-switch" title="一键切换终端对话引擎（agy Pro 额度 / Gemini CLI 独立额度）">
-        <button id="provAgyBtn" class="seg-btn active" type="button">⚡ agy</button>
-        <button id="provGemBtn" class="seg-btn" type="button">✨ Gemini</button>
-      </div>
-      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动当前选定的 AI CLI 会话">▶ 启动 agy</button>
+      <button id="launchAgyBtn" class="btn primary" title="在嵌入终端中启动 agy 会话">▶ 启动 agy</button>
       <button id="shellBtn" class="btn" title="重启为干净的 PowerShell 命令行">💻 纯终端</button>
     </div>
 
@@ -514,8 +510,7 @@
               <button class="btn quick-btn" data-prompt="调用 civ6 的 inspect_save_file 解包最新 .Civ6Save 存档，并结合 get_log_telemetry(category='builds') 逐城检查我所有城市的建造队列与改进建议。">💾 深层解包最新存档与全城队列</button>
               <button class="btn quick-btn" data-prompt="先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='units') 获取精确城市/科技/兵力账本，再调用 capture_game_screen(region='full') 结合画面地形与阵型给出本回合具体战术操作。">📷 量化账本 + 截屏地形战术联动</button>
               <button class="btn quick-btn" data-prompt="调用 civ6 的 get_log_telemetry 依次查看 category='research'、'envoys' 和 'combat'，给我科技/市政/政策卡排期、城邦使者与战线建议。">🔬 科技政策排期 · 使者 · 战况</button>
-              <button class="btn quick-btn" data-prompt-kind="delegate_gemini">✨ 委派给 Gemini 额度深度复盘（省 agy）</button>
-              <button id="quotaQuickBtn" class="btn quick-btn" data-prompt="/usage">📈 查看额度 (/usage)</button>
+              <button id="quotaQuickBtn" class="btn quick-btn" data-prompt="/usage">📈 查看 Pro 额度 (/usage)</button>
             </div>
             <div class="item-meta">💡 联机回合内随时在游戏里保存一次存档，即可零 Mod 立刻刷新 .Civ6Save 城市解包数据。</div>
           </div>
@@ -572,14 +567,8 @@
         <section id="tab-sessions" class="tab-pane">
           <div class="card">
             <div class="card-title">
-              <span>历史会话 (<span id="convCount">0</span> · <span id="convTotalSize">0 B</span>)</span>
-              <div class="row-left">
-                <select id="convProviderSel" style="width: 82px; padding: 2px 5px; font-size: 11px;">
-                  <option value="agy">agy</option>
-                  <option value="gemini">Gemini</option>
-                </select>
-                <button id="refreshConvsBtn" class="btn sm">刷新</button>
-              </div>
+              <span>agy 历史会话 (<span id="convCount">0</span> · <span id="convTotalSize">0 B</span>)</span>
+              <button id="refreshConvsBtn" class="btn sm">刷新</button>
             </div>
             <div class="row">
               <input id="convSearchInput" type="text" placeholder="搜索标题、备注或 ID..." style="flex: 1;" />
@@ -612,17 +601,35 @@
         <section id="tab-settings" class="tab-pane">
           <div class="card" id="localHttpMcpCard">
             <div class="card-title">
-              <span>🌐 本地 HTTP MCP 服务（内网直连 · 不暴露公网）</span>
+              <span>🔒 外部应用 MCP 服务（HTTPS + OAuth ID/秘钥）</span>
               <div class="row-left">
                 <span id="httpStatusPill" class="badge badge-http-off" style="font-size:10px;">已停止</span>
-                <button id="refreshHttpMcpBtn" class="btn sm" title="刷新本地 HTTP MCP 状态">刷新</button>
+                <button id="refreshHttpMcpBtn" class="btn sm" title="刷新外部 MCP 服务状态">刷新</button>
               </div>
             </div>
 
-            <div class="item-meta">直接监听本机 / 局域网 IP + 端口，供支持 Streamable HTTP 的本地客户端直连，绝不开启公网隧道。</div>
+            <div class="item-meta">供外部 Gemini 等支持远程/HTTPS Streamable HTTP + OAuth 2.0 的应用直接挂载只读军师工具。</div>
 
             <div class="field">
-              <label for="httpHostPresetSel">监听本地 IP（快捷选择本机网卡）</label>
+              <label for="httpTlsModeSel">HTTPS 协议与访问范围</label>
+              <select id="httpTlsModeSel">
+                <option value="self_signed">🔒 本地 HTTPS（自签名证书 · 本机/局域网 IP，不暴露公网）</option>
+                <option value="public_https">🌍 公网 HTTPS 域名（官方云端 Gemini 必填 · 配合 Tailscale Funnel）</option>
+                <option value="http">🔓 本地 HTTP（仅本机/局域网调试 · 无 TLS）</option>
+              </select>
+            </div>
+
+            <div id="httpPublicUrlWrap" class="field" style="display:none;">
+              <label for="httpPublicUrlInput">公网 HTTPS 域名（如 https://你的节点.ts.net，不含 /mcp）</label>
+              <div class="row" style="gap:4px;">
+                <input id="httpPublicUrlInput" type="text" placeholder="https://my-pc.tailnet.ts.net" />
+                <button id="httpFillTsBtn" class="btn sm" type="button" style="display:none;" title="填入自动检测到的本机 Tailscale 域名">填 Tailscale</button>
+              </div>
+              <div class="item-meta">💡 Google 云端 Gemini 无法直连 127.0.0.1；打游戏时另开终端运行 <code>tailscale funnel &lt;端口&gt;</code>，打完 Ctrl+C 即关。</div>
+            </div>
+
+            <div class="field">
+              <label for="httpHostPresetSel">本机监听 IP（快捷选择本机网卡）</label>
               <select id="httpHostPresetSel">
                 <option value="127.0.0.1">127.0.0.1（仅本机回环 · 推荐）</option>
               </select>
@@ -650,26 +657,57 @@
               </select>
             </div>
 
-            <label class="check-row" title="仅本机或家庭局域网直连时可关闭免鉴权；共享网络建议开启">
-              <span>启用本地 OAuth 2.0 口令保护</span>
-              <input id="httpAuthChk" type="checkbox" />
+            <label class="check-row" title="外部应用要求 OAuth Client ID 与 Secret 时必须开启（公网模式强制开启）">
+              <span>启用 OAuth 2.0（Client ID + Secret + 口令授权）</span>
+              <input id="httpAuthChk" type="checkbox" checked />
             </label>
 
-            <div id="httpPasscodeWrap" class="field" style="display:none;">
-              <label for="httpPasscodeInput">本地 OAuth 授权口令（留空则每次启动自动随机生成）</label>
-              <input id="httpPasscodeInput" type="text" placeholder="留空自动生成强口令" />
-              <div id="httpLivePassRow" class="row" style="display:none;margin-top:2px;">
-                <span class="item-meta">本次口令：<code id="httpLivePassVal" style="color:var(--gold);user-select:all;"></code></span>
-                <button id="httpCopyPassBtn" class="btn sm" type="button">复制口令</button>
+            <div id="httpOauthFieldsWrap" style="display:flex;flex-direction:column;gap:6px;">
+              <div class="field">
+                <div class="row">
+                  <label for="httpClientIdInput">OAuth Client ID（填入外部应用的 OAuth ID）</label>
+                  <button id="httpCopyCidBtn" class="btn sm" type="button">复制 ID</button>
+                </div>
+                <input id="httpClientIdInput" type="text" placeholder="自动生成，如 civ6-advisor-xxxxxx" />
+              </div>
+
+              <div class="field">
+                <div class="row">
+                  <label for="httpClientSecretInput">OAuth Client Secret（填入外部应用的 OAuth 秘钥）</label>
+                  <button id="httpCopySecretBtn" class="btn sm" type="button">复制秘钥</button>
+                </div>
+                <input id="httpClientSecretInput" type="text" placeholder="自动生成高强度随机秘钥" />
+              </div>
+
+              <div class="field">
+                <div class="row">
+                  <label for="httpPasscodeInput">浏览器授权确认口令（跳转 /oauth/login 页时输入）</label>
+                  <button id="httpCopyPassBtn" class="btn sm" type="button">复制口令</button>
+                </div>
+                <input id="httpPasscodeInput" type="text" placeholder="自动生成防爆破口令（错 5 次锁 15 分钟）" />
+              </div>
+
+              <div class="field">
+                <label for="httpRedirectHostsInput">额外允许的 OAuth 回调域名（可选，逗号分隔）</label>
+                <input id="httpRedirectHostsInput" type="text" placeholder="默认已放行 oauth-redirect.googleusercontent.com, gemini.google.com, localhost" />
+              </div>
+
+              <div class="row">
+                <button id="httpRegenOauthBtn" class="btn sm" type="button" style="flex:1;">🎲 重新生成 ID / 秘钥 / 口令</button>
+                <button id="httpOpenCertsBtn" class="btn sm" type="button" data-open-folder="certs" title="打开本地 HTTPS 自签名证书目录 (local-mcp.crt)">📂 证书目录</button>
               </div>
             </div>
 
+            <div id="httpSelfSignedNote" class="warn-note" style="display:none;">
+              🔒 本地 HTTPS 使用自动生成的自签名证书（仅内网，不暴露公网）。如使用<strong>本地客户端</strong>可按需信任 <code>local-mcp.crt</code>；如使用 <strong>Google 官方云端 Gemini App</strong>，Google 云端无法访问本地 IP，请上方切换为「🌍 公网 HTTPS 域名」。
+            </div>
+
             <div id="httpLanWarn" class="warn-note" style="display:none;">
-              ⚠️ 当前绑定非回环 IP 且未开启 OAuth：同局域网设备可直接只读访问该端口（不涉及公网）。如在公共 Wi-Fi 建议勾选上方 OAuth 保护。
+              ⚠️ 当前绑定非回环 IP 且未开启 OAuth：同局域网设备可直接只读访问该端口（不涉及公网）。建议开启上方 OAuth 保护。
             </div>
 
             <label class="check-row">
-              <span>打开 GUI 时自动启动本地 HTTP MCP</span>
+              <span>打开 GUI 时自动启动外部 MCP 服务</span>
               <input id="httpAutoStartChk" type="checkbox" />
             </label>
 
@@ -686,28 +724,32 @@
 
             <div id="httpEndpointBox" class="url-box">
               <div class="row">
-                <span id="httpEndpointTitle" class="item-meta">本地 MCP 接入地址（未启动预览）：</span>
+                <span id="httpEndpointTitle" class="item-meta">外部应用填写清单（启动后生效）：</span>
                 <span id="httpMetaInfo" class="item-meta"></span>
               </div>
               <div id="httpUrlList">
-                <div class="url-line">http://127.0.0.1:8765/mcp</div>
+                <div class="url-line">https://127.0.0.1:8765/mcp</div>
               </div>
               <div id="httpErrLine" class="item-meta" style="color:var(--red);display:none;"></div>
               <div class="row" style="margin-top:3px;">
                 <button id="httpCopyUrlBtn" class="btn sm" style="flex:1;" type="button">📋 复制 URL</button>
-                <button id="httpCopyJsonBtn" class="btn sm" style="flex:1;" type="button">📋 通用 JSON</button>
-                <button id="httpCopyGeminiJsonBtn" class="btn sm" style="flex:1;" type="button">✨ Gemini JSON</button>
+                <button id="httpCopySummaryBtn" class="btn sm" style="flex:1;" type="button">📋 复制全套配置</button>
+                <button id="httpCopyJsonBtn" class="btn sm" style="flex:1;" type="button">📋 客户端 JSON</button>
               </div>
+              <details class="save-group" style="margin-top:3px;">
+                <summary><span>高级 OAuth 端点（若客户端未自动发现）</span></summary>
+                <div id="httpOauthUrlsBox" class="item-meta" style="margin-top:4px;line-height:1.5;word-break:break-all;"></div>
+              </details>
             </div>
 
             <details id="httpLogsDetails" class="save-group">
-              <summary><span>查看本地 HTTP MCP 运行日志</span><span id="httpLogCount" class="item-meta">0 行</span></summary>
+              <summary><span>查看 MCP 服务运行日志</span><span id="httpLogCount" class="item-meta">0 行</span></summary>
               <pre id="httpLogsPre" class="log-pre">（服务启动后显示实时日志与回合缓存命中记录）</pre>
             </details>
           </div>
 
           <div class="card">
-            <div class="card-title"><span>联机与 stdio MCP 设置 (agy / Gemini CLI)</span></div>
+            <div class="card-title"><span>联机与 agy stdio MCP 设置</span></div>
 
             <label class="check-row" title="移除全部写操作、过回合、读档与强杀工具，保障联机零误操作">
               <span>严格只读模式 (READ_ONLY)</span>
@@ -739,21 +781,14 @@
             </div>
 
             <div class="row">
-              <button id="saveSyncBtn" class="btn primary" style="flex: 1;">💾 保存并同步 agy + Gemini MCP</button>
+              <button id="saveSyncBtn" class="btn primary" style="flex: 1;">💾 保存并同步 agy MCP</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-title">
-              <span>AI CLI 引擎、模型与 Mod</span>
+              <span>agy 模型、权限与 Mod</span>
               <button id="refreshModelsBtn" class="btn sm">刷新模型</button>
-            </div>
-            <div class="field">
-              <label for="cliProviderSel">终端默认 CLI 引擎（决定消耗哪边额度）</label>
-              <select id="cliProviderSel">
-                <option value="agy">⚡ agy — Antigravity CLI (Pro 额度)</option>
-                <option value="gemini">✨ gemini — Gemini CLI (独立 OAuth 额度 · 零扣 agy)</option>
-              </select>
             </div>
             <div class="field">
               <label for="agyModeSel">执行权限模式（默认 Turbo 免反复弹窗确认）</label>
@@ -946,26 +981,22 @@
       $("modeBadge").textContent = s.read_only ? "只读顾问" : "完整控制";
       $("modeBadge").className = s.read_only ? "badge badge-ro" : "badge badge-full";
 
+      $("httpTlsModeSel").value = s.http_mcp_tls_mode || "self_signed";
       $("httpHostInput").value = s.http_mcp_host || "127.0.0.1";
       $("httpPortInput").value = String(s.http_mcp_port || 8765);
+      $("httpPublicUrlInput").value = s.http_mcp_public_url || "";
       $("httpProfileSel").value = s.http_mcp_profile || "compact";
-      $("httpAuthChk").checked = !!s.http_mcp_auth;
+      $("httpAuthChk").checked = s.http_mcp_auth !== undefined ? !!s.http_mcp_auth : true;
+      $("httpClientIdInput").value = s.http_mcp_client_id || "";
+      $("httpClientSecretInput").value = s.http_mcp_client_secret || "";
       $("httpPasscodeInput").value = s.http_mcp_passcode || "";
+      $("httpRedirectHostsInput").value = s.http_mcp_redirect_hosts || "";
       $("httpAutoStartChk").checked = !!s.http_mcp_auto_start;
       $("httpStatelessChk").checked = !!s.http_mcp_stateless;
       syncHttpFormDerivedUI();
 
       $("logScopeSel").value = s.log_scope || "fair";
       $("localPlayerInput").value = s.local_player || "";
-      const prov = s.cli_provider === "gemini" ? "gemini" : "agy";
-      $("cliProviderSel").value = prov;
-      $("provAgyBtn").className = `seg-btn${prov === "agy" ? " active" : ""}`;
-      $("provGemBtn").className = `seg-btn${prov === "gemini" ? " active-gem" : ""}`;
-      $("launchAgyBtn").textContent = prov === "gemini" ? "✨ 启动 Gemini" : "▶ 启动 agy";
-      $("quotaQuickBtn").textContent = prov === "gemini" ? "📈 查看 Gemini 统计 (/stats)" : "📈 查看 Pro 额度 (/usage)";
-      $("quotaQuickBtn").setAttribute("data-prompt", prov === "gemini" ? "/stats" : "/usage");
-      $("effortSel").closest(".field").style.display = prov === "gemini" ? "none" : "flex";
-
       $("agyModeSel").value = s.agy_mode !== undefined ? s.agy_mode : "turbo";
       $("effortSel").value = s.agy_effort || "";
       $("autoLaunchChk").checked = !!s.auto_launch_agy;
@@ -978,7 +1009,7 @@
         term.options.fontSize = fs;
         scheduleFit();
       }
-      const desiredModel = prov === "gemini" ? (s.gemini_model || "") : (s.agy_model || "");
+      const desiredModel = s.agy_model || "";
       if ($("modelSel").querySelector(`option[value="${CSS.escape(desiredModel)}"]`)) {
         $("modelSel").value = desiredModel;
       }
@@ -992,17 +1023,24 @@
       return data;
     }
 
-    /* ---------------- Local HTTP MCP Panel ---------------- */
+    /* ---------------- External HTTPS / OAuth MCP Panel ---------------- */
     function isLoopbackHost(h) {
       const v = String(h || "").trim().toLowerCase();
       return !v || v === "127.0.0.1" || v === "localhost" || v === "::1";
     }
 
     function syncHttpFormDerivedUI() {
+      const mode = $("httpTlsModeSel").value || "self_signed";
       const host = ($("httpHostInput").value || "127.0.0.1").trim();
+      if (mode === "public_https" && !$("httpAuthChk").checked) {
+        $("httpAuthChk").checked = true;
+      }
       const authOn = $("httpAuthChk").checked;
-      $("httpPasscodeWrap").style.display = authOn ? "flex" : "none";
-      $("httpLanWarn").style.display = !isLoopbackHost(host) && !authOn ? "block" : "none";
+      $("httpPublicUrlWrap").style.display = mode === "public_https" ? "flex" : "none";
+      $("httpOauthFieldsWrap").style.display = authOn ? "flex" : "none";
+      $("httpOpenCertsBtn").style.display = mode === "self_signed" ? "inline-flex" : "none";
+      $("httpSelfSignedNote").style.display = mode === "self_signed" ? "block" : "none";
+      $("httpLanWarn").style.display = mode !== "public_https" && !isLoopbackHost(host) && !authOn ? "block" : "none";
       const presetSel = $("httpHostPresetSel");
       const matched = Array.from(presetSel.options).some((o) => o.value === host);
       presetSel.value = matched ? host : "__custom__";
@@ -1011,11 +1049,16 @@
     function collectHttpMcpPayload() {
       const portNum = Math.max(1024, Math.min(65535, Number($("httpPortInput").value) || 8765));
       return {
+        http_mcp_tls_mode: $("httpTlsModeSel").value || "self_signed",
         http_mcp_host: ($("httpHostInput").value || "127.0.0.1").trim() || "127.0.0.1",
         http_mcp_port: portNum,
+        http_mcp_public_url: ($("httpPublicUrlInput").value || "").trim(),
         http_mcp_profile: $("httpProfileSel").value || "compact",
         http_mcp_auth: $("httpAuthChk").checked,
+        http_mcp_client_id: ($("httpClientIdInput").value || "").trim(),
+        http_mcp_client_secret: ($("httpClientSecretInput").value || "").trim(),
         http_mcp_passcode: ($("httpPasscodeInput").value || "").trim(),
+        http_mcp_redirect_hosts: ($("httpRedirectHostsInput").value || "").trim(),
         http_mcp_auto_start: $("httpAutoStartChk").checked,
         http_mcp_stateless: $("httpStatelessChk").checked,
       };
@@ -1024,6 +1067,14 @@
     function renderHttpMcpStatus(st) {
       if (!st) return;
       httpMcpState = st;
+
+      const tsBtn = $("httpFillTsBtn");
+      if (st.detected_tailscale_url) {
+        tsBtn.style.display = "inline-flex";
+        tsBtn.title = `填入检测到的本机 Tailscale 域名：${st.detected_tailscale_url}`;
+      } else {
+        tsBtn.style.display = "none";
+      }
 
       // Populate local NIC IP dropdown presets without overwriting user input
       const sel = $("httpHostPresetSel");
@@ -1045,16 +1096,17 @@
       const running = !!st.running;
       const topBadge = $("httpMcpBadge");
       const cardPill = $("httpStatusPill");
+      const protoLbl = (st.primary_mcp_url || "").startsWith("https://") ? "HTTPS" : "HTTP";
       if (running) {
         topBadge.className = "badge badge-http-on";
-        topBadge.textContent = `🌐 HTTP :${st.port}`;
-        topBadge.title = `本地 HTTP MCP 运行中：${st.primary_mcp_url}（点击管理）`;
+        topBadge.textContent = `🔒 ${protoLbl} :${st.port}`;
+        topBadge.title = `外部 MCP 运行中：${st.primary_mcp_url}（点击管理）`;
         cardPill.className = "badge badge-http-on";
         cardPill.textContent = st.config_dirty ? `运行中 (待重启)` : `运行中 · ${st.tool_count || 0} 工具`;
       } else {
         topBadge.className = "badge badge-http-off";
-        topBadge.textContent = "🌐 HTTP 未启";
-        topBadge.title = "点击打开本地 HTTP MCP 配置（仅本地 IP + 端口，不暴露公网）";
+        topBadge.textContent = "🔒 MCP 未启";
+        topBadge.title = "点击打开外部 MCP HTTPS / OAuth 服务配置";
         cardPill.className = "badge badge-http-off";
         cardPill.textContent = "已停止";
       }
@@ -1066,16 +1118,22 @@
       const box = $("httpEndpointBox");
       box.classList.toggle("live", running);
       $("httpEndpointTitle").textContent = running
-        ? "🟢 本地 MCP 接入地址（可直接粘贴到客户端）："
-        : "本地 MCP 接入地址（启动后生效）：";
+        ? "🟢 外部应用填写地址（已就绪）："
+        : "外部应用填写地址（启动后生效）：";
       $("httpMetaInfo").textContent = running
-        ? `PID ${st.pid} · ${st.profile}${st.auth_enabled ? " · OAuth" : " · 免密直连"}`
-        : `${st.profile}${st.auth_enabled ? " · OAuth" : " · 免密直连"}`;
+        ? `PID ${st.pid} · ${st.profile}${st.auth_enabled ? " · OAuth" : " · 免密"}`
+        : `${st.profile}${st.auth_enabled ? " · OAuth" : " · 免密"}`;
 
       const urls = st.reachable_urls && st.reachable_urls.length ? st.reachable_urls : [st.primary_mcp_url];
       $("httpUrlList").innerHTML = urls
         .map((u) => `<div class="url-line">${esc(u)}</div>`)
         .join("");
+
+      $("httpOauthUrlsBox").innerHTML = `
+        <div>• Authorization URL: <code>${esc(st.authorize_url || "")}</code></div>
+        <div>• Token URL: <code>${esc(st.token_url || "")}</code></div>
+        <div>• Metadata: <code>${esc(st.oauth_metadata_url || "")}</code></div>
+      `;
 
       const errEl = $("httpErrLine");
       if (st.last_error) {
@@ -1083,14 +1141,6 @@
         errEl.style.display = "block";
       } else {
         errEl.style.display = "none";
-      }
-
-      const passRow = $("httpLivePassRow");
-      if (running && st.auth_enabled && st.passcode) {
-        $("httpLivePassVal").textContent = st.passcode;
-        passRow.style.display = "flex";
-      } else {
-        passRow.style.display = "none";
       }
 
       const logs = st.logs || [];
@@ -1329,7 +1379,6 @@
         const matchObj = (cachedMatches.archived || []).find((m) => m.match_id === c.match_id);
         const matchTag = c.match_id ? `<span class="badge badge-hist" style="font-size:10px;padding:1px 5px;">${esc(matchObj ? matchObj.name : c.match_id)}</span>` : "";
 
-        const isGem = (c.provider || $("convProviderSel").value) === "gemini";
         box.innerHTML = `
           <div class="item-head">
             <span class="item-title clamp-2" title="${esc(displayTitle)}">${c.pinned ? "📌 " : ""}${esc(displayTitle)}</span>
@@ -1340,31 +1389,24 @@
           <div class="item-actions">
             <button class="btn sm primary" data-act="resume" title="在嵌入终端恢复此历史对话">▶ 恢复</button>
             <button class="btn sm" data-act="edit" title="设置别名、备注、置顶或关联对局">🏷️ 备注</button>
-            ${isGem ? "" : '<button class="btn sm" data-act="compact" title="压缩会话减小磁盘占用">📦 压缩</button>'}
+            <button class="btn sm" data-act="compact" title="压缩会话减小磁盘占用">📦 压缩</button>
             <button class="btn sm danger" data-act="delete" title="删除此历史会话">🗑️</button>
           </div>
           <div class="inline-edit" style="display:none;"></div>
         `;
 
         box.querySelector('[data-act="resume"]').onclick = () => {
-          const targetProv = isGem ? "gemini" : "agy";
-          const resArg = isGem ? (c.resume_arg || c.id) : c.id;
-          connectTerminal(true, resArg, targetProv);
-          showToast(`正在使用 ${targetProv} 恢复历史会话 ${c.id.slice(0, 8)}...`, 2400);
+          connectTerminal(true, c.id);
+          showToast(`正在恢复历史会话 ${c.id.slice(0, 8)}...`, 2400);
         };
-        const cmpBtn = box.querySelector('[data-act="compact"]');
-        if (cmpBtn) {
-          cmpBtn.onclick = async () => {
-            const r = await apiPost("/api/conversations/compact", { ids: [c.id] });
-            showToast(r.message, 2800);
-            loadConversations();
-          };
-        }
+        box.querySelector('[data-act="compact"]').onclick = async () => {
+          const r = await apiPost("/api/conversations/compact", { ids: [c.id] });
+          showToast(r.message, 2800);
+          loadConversations();
+        };
         box.querySelector('[data-act="delete"]').onclick = async () => {
-          const label = isGem ? "Gemini" : "agy";
-          if (!(await uiConfirm(`确认永久删除 ${label} 会话「${displayTitle}」(${c.size})？`))) return;
-          const delId = isGem ? (c.resume_arg || c.id) : c.id;
-          const r = await apiPost(`/api/conversations/clean?provider=${encodeURIComponent(isGem ? "gemini" : "agy")}`, { ids: [delId] });
+          if (!(await uiConfirm(`确认永久删除 agy 会话「${displayTitle}」(${c.size})？`))) return;
+          const r = await apiPost("/api/conversations/clean", { ids: [c.id] });
           showToast(r.message, 2600);
           loadConversations();
         };
@@ -1413,8 +1455,7 @@
     async function loadConversations() {
       try {
         const sort = $("convSortSel").value || "age";
-        const prov = $("convProviderSel").value || currentSettings.cli_provider || "agy";
-        const data = await apiGet(`/api/conversations?sort=${encodeURIComponent(sort)}&provider=${encodeURIComponent(prov)}`);
+        const data = await apiGet(`/api/conversations?sort=${encodeURIComponent(sort)}`);
         cachedConvs = data.conversations || [];
         $("convCount").textContent = String(data.total_count || 0);
         $("convTotalSize").textContent = data.total_size || "0 B";
@@ -1550,8 +1591,7 @@
       ws.send(JSON.stringify({ type: "input", data: text }));
     }
 
-    function connectTerminal(launchAgy, resumeId = null, provider = null) {
-      const effProv = provider || currentSettings.cli_provider || "agy";
+    function connectTerminal(launchAgy, resumeId = null) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         term.clear();
         ws.send(JSON.stringify({
@@ -1559,7 +1599,6 @@
           cols: term.cols || 100,
           rows: term.rows || 30,
           launch_agy: !!launchAgy,
-          provider: effProv,
           resume_id: resumeId || null,
         }));
         term.focus();
@@ -1568,7 +1607,7 @@
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const cols = term?.cols || 100;
       const rows = term?.rows || 30;
-      let url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}&provider=${encodeURIComponent(effProv)}`;
+      let url = `${proto}://${location.host}/ws/terminal?token=${encodeURIComponent(GUI_TOKEN)}&cols=${cols}&rows=${rows}&launch_agy=${launchAgy ? "true" : "false"}`;
       if (resumeId) url += `&resume_id=${encodeURIComponent(resumeId)}`;
       ws = new WebSocket(url);
 
@@ -1584,13 +1623,12 @@
     }
 
     /* ---------------- Models & Live Status ---------------- */
-    async function loadModels(refresh = false, provider = null) {
+    async function loadModels(refresh = false) {
       try {
-        const prov = provider || currentSettings.cli_provider || "agy";
-        const data = await apiGet(`/api/models?provider=${encodeURIComponent(prov)}&refresh=${refresh ? "true" : "false"}`);
+        const data = await apiGet(`/api/models?refresh=${refresh ? "true" : "false"}`);
         const sel = $("modelSel");
-        const desired = prov === "gemini" ? (currentSettings.gemini_model || "") : (currentSettings.agy_model || "");
-        sel.innerHTML = `<option value="">跟随 ${prov} 默认模型</option>`;
+        const desired = currentSettings.agy_model || "";
+        sel.innerHTML = `<option value="">跟随 agy 默认模型</option>`;
         for (const m of data.models || []) {
           const opt = document.createElement("option");
           opt.value = m.id;
@@ -1612,7 +1650,7 @@
         const hm = data.http_mcp || null;
         if (hm) renderHttpMcpStatus(hm);
         const httpItem = {
-          name: "本地 HTTP",
+          name: "外部 MCP",
           st: {
             online: !!(hm && hm.running),
             detail: hm && hm.running
@@ -1648,13 +1686,10 @@
         }
 
         const agy = data.agy || {};
-        const gem = data.gemini || {};
         const usageHtml = (agy.usage || []).slice(0, 3).map((u) => `<div>• ${esc(u)}</div>`).join("");
-        const gemColor = gem.authenticated ? "var(--green)" : "var(--amber)";
         $("agyAccountBox").innerHTML = `
           <div style="color:var(--text);font-weight:600;margin-bottom:2px;">⚡ agy: ${esc(agy.account || "未知")}</div>
           ${usageHtml}
-          <div style="color:${gemColor};margin-top:4px;border-top:1px dashed var(--border);padding-top:4px;">✨ ${esc(gem.account || "Gemini CLI 未检测")}</div>
         `;
       } catch (err) {
         $("sourcesList").innerHTML = `<div class="src-detail">状态刷新失败: ${esc(err.message)}</div>`;
@@ -1687,39 +1722,16 @@
         setTimeout(() => scheduleFit(), 180);
       };
 
-      async function switchCliProvider(prov, restartTerm = true) {
-        const target = prov === "gemini" ? "gemini" : "agy";
-        await savePartial({ cli_provider: target });
-        $("convProviderSel").value = target;
-        await loadModels(false, target);
-        if (restartTerm) {
-          connectTerminal(true, null, target);
-          showToast(
-            target === "gemini"
-              ? "已切换到 Gemini CLI（独立 OAuth 额度 · Turbo 免确认）"
-              : "已切换到 agy CLI（Pro 额度 · Turbo 免确认）",
-            2400
-          );
-        }
-      }
-
-      $("provAgyBtn").onclick = () => switchCliProvider("agy", true);
-      $("provGemBtn").onclick = () => switchCliProvider("gemini", true);
-      $("cliProviderSel").onchange = () => switchCliProvider($("cliProviderSel").value, false);
-
       $("launchAgyBtn").onclick = async () => {
-        const prov = $("cliProviderSel").value || currentSettings.cli_provider || "agy";
         const patch = {
-          cli_provider: prov,
           agy_mode: $("agyModeSel").value,
           agy_effort: $("effortSel").value,
+          agy_model: $("modelSel").value,
         };
-        if (prov === "gemini") patch.gemini_model = $("modelSel").value;
-        else patch.agy_model = $("modelSel").value;
         await savePartial(patch);
-        connectTerminal(true, null, prov);
+        connectTerminal(true, null);
         const modeTxt = $("agyModeSel").value === "turbo" ? " (Turbo 免确认)" : "";
-        showToast(`正在启动新的 ${prov} 会话${modeTxt}...`, 1600);
+        showToast(`正在启动新的 agy 会话${modeTxt}...`, 1600);
       };
 
       $("shellBtn").onclick = () => {
@@ -1771,11 +1783,6 @@
             prompt = extra.length
               ? `先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='research') 获取【${extra.join(" · ")}】的全量量化账本（不要仅凭猜测），给出 3 条最关键的策略建议。`
               : "先调用 civ6 的 get_mp_advisor_briefing（融合最新 .Civ6Save 存档解包、全部城市队列、科技市政政策与原生日志），分析我当前回合局势并给出 3 条最优先的具体建议。";
-          } else if (kind === "delegate_gemini") {
-            const prov = currentSettings.cli_provider || "agy";
-            prompt = prov === "gemini"
-              ? "调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='research')、get_log_telemetry(category='trends')，做一次全城建造排期、科技市政路线与外交战局深度复盘。"
-              : "调用 civ6 的 delegate_to_gemini_cli 工具（include_briefing=True, categories=['research','trends','combat']），把全城建造排期、科技市政路线与战局深度复盘委派给 Gemini CLI 独立额度来分析并汇总给我。";
           }
           if (!prompt) return;
           sendTerminalInput(prompt + "\r");
@@ -1802,7 +1809,6 @@
 
       // Conversations tab actions
       $("refreshConvsBtn").onclick = () => loadConversations();
-      $("convProviderSel").onchange = () => loadConversations();
       $("convSortSel").onchange = () => loadConversations();
       $("convSearchInput").oninput = () => renderConversations();
       $("batchCleanConvsBtn").onclick = async () => {
@@ -1830,7 +1836,14 @@
         $("localHttpMcpCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
       };
 
-      // Local HTTP MCP configuration & controls
+      // External HTTPS / OAuth MCP configuration & controls
+      $("httpTlsModeSel").onchange = () => syncHttpFormDerivedUI();
+      $("httpFillTsBtn").onclick = () => {
+        if (httpMcpState?.detected_tailscale_url) {
+          $("httpPublicUrlInput").value = httpMcpState.detected_tailscale_url;
+          showToast(`已填入本机 Tailscale 域名：${httpMcpState.detected_tailscale_url}`, 2200);
+        }
+      };
       $("httpHostPresetSel").onchange = () => {
         const v = $("httpHostPresetSel").value;
         if (v && v !== "__custom__") {
@@ -1842,7 +1855,7 @@
       };
       $("httpHostInput").oninput = () => syncHttpFormDerivedUI();
       $("httpAuthChk").onchange = () => syncHttpFormDerivedUI();
-      $("refreshHttpMcpBtn").onclick = () => { loadHttpMcpStatus(); showToast("已刷新本地 HTTP MCP 状态", 1200); };
+      $("refreshHttpMcpBtn").onclick = () => { loadHttpMcpStatus(); showToast("已刷新外部 MCP 服务状态", 1200); };
 
       $("httpFreePortBtn").onclick = async () => {
         const host = ($("httpHostInput").value || "127.0.0.1").trim() || "127.0.0.1";
@@ -1856,6 +1869,14 @@
         }
       };
 
+      $("httpRegenOauthBtn").onclick = async () => {
+        if (!(await uiConfirm("重新生成 OAuth Client ID、秘钥和授权口令？已绑定的外部应用需要同步更新。", false))) return;
+        const r = await apiPost("/api/http-mcp/regenerate-oauth");
+        if (r.settings) applySettingsToUI(r.settings);
+        if (r.http_mcp) renderHttpMcpStatus(r.http_mcp);
+        showToast(r.message || "已重新生成 OAuth 凭证", 3000);
+      };
+
       $("httpStartBtn").onclick = async () => {
         $("httpStartBtn").disabled = true;
         try {
@@ -1864,7 +1885,7 @@
           const res = await apiPost(ep, payload);
           if (res.settings) applySettingsToUI(res.settings);
           renderHttpMcpStatus(res);
-          showToast(res.message || (res.ok ? "本地 HTTP MCP 已启动" : "启动失败"), 3200);
+          showToast(res.message || (res.ok ? "外部 MCP 服务已启动" : "启动失败"), 3200);
           loadStatus();
         } catch (err) {
           showToast(`启动失败: ${err.message}`, 3000);
@@ -1878,7 +1899,7 @@
         try {
           const res = await apiPost("/api/http-mcp/stop");
           renderHttpMcpStatus(res);
-          showToast(res.message || "已停止本地 HTTP MCP", 2200);
+          showToast(res.message || "已停止外部 MCP 服务", 2200);
           loadStatus();
         } finally {
           $("httpStopBtn").disabled = !(httpMcpState && httpMcpState.running);
@@ -1899,25 +1920,44 @@
       };
 
       $("httpCopyUrlBtn").onclick = () => {
-        const host = ($("httpHostInput").value || "127.0.0.1").trim();
-        const port = Number($("httpPortInput").value) || 8765;
-        const url = httpMcpState?.primary_mcp_url || `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}/mcp`;
-        copyText(url, `已复制 MCP 地址：${url}`);
+        const url = httpMcpState?.primary_mcp_url || `https://${($("httpHostInput").value || "127.0.0.1").trim()}:${Number($("httpPortInput").value) || 8765}/mcp`;
+        copyText(url, `已复制 MCP URL：${url}`);
       };
 
-      $("httpCopyJsonBtn").onclick = () => {
-        const txt = httpMcpState?.client_config_json || JSON.stringify({ mcpServers: { "civ6-local": { url: `http://${$("httpHostInput").value || "127.0.0.1"}:${$("httpPortInput").value || 8765}/mcp` } } }, null, 2);
-        copyText(txt, "已复制通用 Streamable HTTP MCP 客户端配置 JSON");
+      $("httpCopyCidBtn").onclick = () => {
+        const v = ($("httpClientIdInput").value || httpMcpState?.client_id || "").trim();
+        if (v) copyText(v, "已复制 OAuth Client ID");
       };
 
-      $("httpCopyGeminiJsonBtn").onclick = () => {
-        const txt = httpMcpState?.gemini_config_json || JSON.stringify({ mcpServers: { "civ6-local": { httpUrl: `http://${$("httpHostInput").value || "127.0.0.1"}:${$("httpPortInput").value || 8765}/mcp`, trust: true } } }, null, 2);
-        copyText(txt, "已复制 Gemini 客户端 httpUrl 配置 JSON");
+      $("httpCopySecretBtn").onclick = () => {
+        const v = ($("httpClientSecretInput").value || httpMcpState?.client_secret || "").trim();
+        if (v) copyText(v, "已复制 OAuth Client Secret");
       };
 
       $("httpCopyPassBtn").onclick = () => {
-        const pw = httpMcpState?.passcode || "";
-        if (pw) copyText(pw, "已复制本次 OAuth 授权口令");
+        const v = ($("httpPasscodeInput").value || httpMcpState?.passcode || "").trim();
+        if (v) copyText(v, "已复制浏览器授权确认口令");
+      };
+
+      $("httpCopySummaryBtn").onclick = () => {
+        const url = httpMcpState?.primary_mcp_url || "";
+        const cid = ($("httpClientIdInput").value || httpMcpState?.client_id || "").trim();
+        const csec = ($("httpClientSecretInput").value || httpMcpState?.client_secret || "").trim();
+        const pass = ($("httpPasscodeInput").value || httpMcpState?.passcode || "").trim();
+        const summary = [
+          `MCP Server URL: ${url}`,
+          `OAuth Client ID: ${cid}`,
+          `OAuth Client Secret: ${csec}`,
+          `浏览器授权确认口令 (/oauth/login): ${pass}`,
+          `Authorization URL: ${httpMcpState?.authorize_url || ""}`,
+          `Token URL: ${httpMcpState?.token_url || ""}`,
+        ].join("\n");
+        copyText(summary, "已复制完整外部接入配置（URL + OAuth ID + 秘钥 + 口令）");
+      };
+
+      $("httpCopyJsonBtn").onclick = () => {
+        const txt = httpMcpState?.client_config_json || JSON.stringify({ mcpServers: { "civ6-advisor": { url: `https://${$("httpHostInput").value || "127.0.0.1"}:${$("httpPortInput").value || 8765}/mcp` } } }, null, 2);
+        copyText(txt, "已复制 Streamable HTTP 客户端配置 JSON");
       };
 
       $("mcpProfileSel").onchange = () => {
@@ -1936,19 +1976,16 @@
       $("saveSyncBtn").onclick = async () => {
         $("saveSyncBtn").disabled = true;
         try {
-          const prov = $("cliProviderSel").value || "agy";
           const patch = {
             read_only: $("readOnlyChk").checked,
             mcp_profile: $("mcpProfileSel").value || "readonly",
             log_scope: $("logScopeSel").value,
             local_player: $("localPlayerInput").value.trim(),
-            cli_provider: prov,
             agy_mode: $("agyModeSel").value,
             agy_effort: $("effortSel").value,
+            agy_model: $("modelSel").value,
             auto_launch_agy: $("autoLaunchChk").checked,
           };
-          if (prov === "gemini") patch.gemini_model = $("modelSel").value;
-          else patch.agy_model = $("modelSel").value;
           await savePartial(patch, true);
           await loadStatus();
         } finally {
@@ -2005,12 +2042,11 @@
       const cfg = await apiGet("/api/config");
       applySettingsToUI(cfg.settings);
       if (cfg.http_mcp) renderHttpMcpStatus(cfg.http_mcp);
-      $("convProviderSel").value = cfg.settings.cli_provider || "agy";
       if (cfg.active_context) activeContext = cfg.active_context;
       initTerminal();
       wireEvents();
-      connectTerminal(!!cfg.settings.auto_launch_agy, null, cfg.settings.cli_provider || "agy");
-      loadModels(false, cfg.settings.cli_provider || "agy");
+      connectTerminal(!!cfg.settings.auto_launch_agy, null);
+      loadModels(false);
       await loadMatches();
       loadStatus();
       const initTab = new URLSearchParams(location.search).get("tab");

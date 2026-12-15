@@ -18,15 +18,19 @@ Cloudflare Tunnel) with:
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import html
 import ipaddress
+import json
 import os
+from pathlib import Path
 import secrets
 import socket
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -44,19 +48,26 @@ from mcp.server.auth.settings import (
     RevocationOptions,
 )
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from pydantic import AnyHttpUrl
+from mcp.shared.auth import (
+    InvalidRedirectUriError,
+    OAuthClientInformationFull,
+    OAuthToken,
+)
+from pydantic import AnyHttpUrl, AnyUrl, PrivateAttr
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 OAUTH_PASSCODE_ENV = "CIV_MCP_OAUTH_PASSCODE"
+OAUTH_CLIENT_ID_ENV = "CIV_MCP_OAUTH_CLIENT_ID"
+OAUTH_CLIENT_SECRET_ENV = "CIV_MCP_OAUTH_CLIENT_SECRET"
 OAUTH_ALLOWED_HOSTS_ENV = "CIV_MCP_OAUTH_ALLOWED_REDIRECT_HOSTS"
 OAUTH_ALLOW_LOCALHOST_ENV = "CIV_MCP_OAUTH_ALLOW_LOCALHOST"
 
 DEFAULT_GOOGLE_REDIRECT_HOSTS: frozenset[str] = frozenset(
     {
         "oauth-redirect.googleusercontent.com",
+        "gemini.google.com",
     }
 )
 LOCALHOST_REDIRECT_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
@@ -157,16 +168,224 @@ def generate_strong_passcode() -> str:
     return raw
 
 
+def generate_client_id() -> str:
+    """Generate a readable static OAuth Client ID for external MCP clients."""
+    return f"civ6-advisor-{secrets.token_hex(6)}"
+
+
+def generate_client_secret() -> str:
+    """Generate a high-entropy static OAuth Client Secret (~192 bits)."""
+    return secrets.token_urlsafe(24)
+
+
+def ensure_local_tls_cert(
+    certs_dir: Path,
+    *,
+    extra_ips: list[str] | None = None,
+) -> tuple[Path, Path]:
+    """Ensure a persisted self-signed X.509 v3 TLS cert+key exists for local/LAN HTTPS.
+
+    Covers ``localhost``, ``127.0.0.1``, ``::1``, and all detected local/LAN IPv4
+    addresses in SAN so local HTTPS clients can connect via ``https://<ip>:<port>/mcp``.
+    Reuses the existing certificate when still valid and SAN coverage is unchanged.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    certs_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = certs_dir / "local-mcp.crt"
+    key_path = certs_dir / "local-mcp.key"
+    meta_path = certs_dir / "local-mcp.meta.json"
+
+    san_ips: list[str] = ["127.0.0.1", "::1"]
+    for ip in [*detect_local_ipv4_addresses(), *(extra_ips or [])]:
+        s = (ip or "").strip()
+        if not s or s in san_ips or s in ("0.0.0.0", "::", "localhost"):
+            continue
+        try:
+            ipaddress.ip_address(s)
+            san_ips.append(s)
+        except ValueError:
+            pass
+    san_ips_sorted = sorted(set(san_ips))
+
+    now = datetime.now(timezone.utc)
+    if cert_path.exists() and key_path.exists() and meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            exp = datetime.fromisoformat(meta.get("expires_at", ""))
+            existing_ips = set(meta.get("san_ips", []))
+            if set(san_ips_sorted).issubset(existing_ips) and exp > now + timedelta(days=30):
+                return cert_path, key_path
+        except Exception:
+            pass
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, "Civ 6 MCP Advisor Local HTTPS"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Civ6-MCP Local"),
+        ]
+    )
+    san_entries: list[x509.GeneralName] = [x509.DNSName("localhost")]
+    for ip_str in san_ips_sorted:
+        san_entries.append(x509.IPAddress(ipaddress.ip_address(ip_str)))
+
+    expires_at = now + timedelta(days=825)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(expires_at)
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+
+    key_bytes = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    cert_bytes = cert.public_bytes(serialization.Encoding.PEM)
+
+    key_path.write_bytes(key_bytes)
+    cert_path.write_bytes(cert_bytes)
+    meta_path.write_text(
+        json.dumps(
+            {
+                "san_ips": san_ips_sorted,
+                "created_at": now.isoformat(),
+                "expires_at": expires_at.isoformat(),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return cert_path, key_path
+
+
+class WhitelistOAuthClient(OAuthClientInformationFull):
+    """Pre-registered confidential OAuth client validating redirect URIs by hostname whitelist."""
+
+    _allowed_redirect_hosts: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
+    def validate_redirect_uri(self, redirect_uri: AnyUrl | None) -> AnyUrl:
+        if redirect_uri is None:
+            if self.redirect_uris and len(self.redirect_uris) == 1:
+                return self.redirect_uris[0]
+            raise InvalidRedirectUriError("redirect_uri is required")
+        ok, reason = validate_redirect_uri(
+            str(redirect_uri), set(self._allowed_redirect_hosts)
+        )
+        if not ok:
+            raise InvalidRedirectUriError(reason)
+        return redirect_uri
+
+    def validate_scope(self, requested_scope: str | None) -> list[str] | None:
+        if not requested_scope or not requested_scope.strip():
+            return None
+        # Server is strictly read-only regardless of scope string; accept safe tokens.
+        parts = [p for p in requested_scope.strip().split(" ") if p]
+        return parts or None
+
+
+class BasicAuthToPostFormMiddleware:
+    """Allow pre-registered static OAuth clients to authenticate via Basic OR POST form body."""
+
+    def __init__(self, app: Any, *, static_client_id: str) -> None:
+        self.app = app
+        self.static_client_id = static_client_id
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        method = str(scope.get("method", "")).upper()
+        path = str(scope.get("path", ""))
+        if method != "POST" or path not in ("/token", "/revoke"):
+            await self.app(scope, receive, send)
+            return
+
+        headers = list(scope.get("headers") or [])
+        auth_val = ""
+        for k, v in headers:
+            if k.lower() == b"authorization":
+                auth_val = v.decode("latin-1", errors="ignore")
+                break
+        if not auth_val.startswith("Basic "):
+            await self.app(scope, receive, send)
+            return
+
+        try:
+            decoded = base64.b64decode(auth_val[6:].strip()).decode("utf-8")
+            raw_cid, raw_csec = decoded.split(":", 1)
+            basic_cid = unquote(raw_cid)
+            basic_csec = unquote(raw_csec)
+        except Exception:
+            await self.app(scope, receive, send)
+            return
+
+        if basic_cid != self.static_client_id:
+            await self.app(scope, receive, send)
+            return
+
+        # Read full POST body and inject client_id / client_secret into form payload
+        body_chunks: list[bytes] = []
+        while True:
+            msg = await receive()
+            body_chunks.append(msg.get("body", b""))
+            if not msg.get("more_body", False):
+                break
+        raw_body = b"".join(body_chunks)
+        pairs = parse_qsl(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+        keys = {k for k, _ in pairs}
+        if "client_id" not in keys:
+            pairs.append(("client_id", basic_cid))
+        if "client_secret" not in keys:
+            pairs.append(("client_secret", basic_csec))
+        new_body = urlencode(pairs).encode("utf-8")
+
+        new_headers = [
+            (k, v) for k, v in headers if k.lower() != b"content-length"
+        ]
+        new_headers.append((b"content-length", str(len(new_body)).encode("ascii")))
+        new_scope = dict(scope)
+        new_scope["headers"] = new_headers
+
+        sent_body = False
+
+        async def _replay_receive() -> dict[str, Any]:
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": new_body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(new_scope, _replay_receive, send)
+
+
 class Civ6OAuthProvider(
     OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]
 ):
-    """Self-contained OAuth 2.0 provider for personal Gemini App Custom Apps integration."""
+    """Self-contained OAuth 2.0 provider supporting static Client ID/Secret + RFC 7591 DCR."""
 
     def __init__(
         self,
         *,
         issuer_url: str,
         passcode: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
         allowed_redirect_hosts: set[str] | None = None,
         allow_localhost_redirects: bool = True,
         max_failures: int = 5,
@@ -176,7 +395,18 @@ class Civ6OAuthProvider(
         auth_code_ttl: int = 300,
     ) -> None:
         self.issuer_url = issuer_url.rstrip("/")
-        self.passcode = (passcode or os.environ.get(OAUTH_PASSCODE_ENV, "")).strip() or generate_strong_passcode()
+        self.passcode = (
+            (passcode or os.environ.get(OAUTH_PASSCODE_ENV, "")).strip()
+            or generate_strong_passcode()
+        )
+        self.static_client_id = (
+            (client_id or os.environ.get(OAUTH_CLIENT_ID_ENV, "")).strip()
+            or generate_client_id()
+        )
+        self.static_client_secret = (
+            (client_secret or os.environ.get(OAUTH_CLIENT_SECRET_ENV, "")).strip()
+            or generate_client_secret()
+        )
         self.allowed_redirect_hosts = (
             set(allowed_redirect_hosts)
             if allowed_redirect_hosts is not None
@@ -190,10 +420,27 @@ class Civ6OAuthProvider(
         self.auth_code_ttl = auth_code_ttl
 
         self._clients: dict[str, OAuthClientInformationFull] = {}
+        self._register_static_client()
         self._pending_txns: dict[str, _PendingAuthTxn] = {}
         self._auth_codes: dict[str, AuthorizationCode] = {}
         self._access_tokens: dict[str, AccessToken] = {}
         self._refresh_tokens: dict[str, RefreshToken] = {}
+
+    def _register_static_client(self) -> None:
+        static_client = WhitelistOAuthClient(
+            client_id=self.static_client_id,
+            client_secret=self.static_client_secret,
+            client_name="External MCP Client (Pre-registered)",
+            redirect_uris=[
+                AnyUrl("https://oauth-redirect.googleusercontent.com/r/civ6-advisor")
+            ],
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            token_endpoint_auth_method="client_secret_post",
+            scope="civ6:read",
+        )
+        static_client._allowed_redirect_hosts = frozenset(self.allowed_redirect_hosts)
+        self._clients[self.static_client_id] = static_client
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return self._clients.get(client_id)

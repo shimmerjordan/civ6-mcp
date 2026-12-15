@@ -172,14 +172,17 @@ $env:PYTHONUTF8 = "1"
 uv run --no-sync --directory F:\Games\civ6-mcp civ-mcp --transport stdio --profile compact
 ```
 
-### Mode B: Local / LAN IP + Port via GUI (Zero Public Exposure, Recommended for Local Clients)
-Double-click `scripts\launch_gui.bat` to open the Advisor Companion GUI (**⚙️ 设置 → 🌐 本地 HTTP MCP 服务**), or double-click `scripts\start_local_http_mcp.bat` to start headless on `http://127.0.0.1:8765/mcp`:
-1. Pick your local bind IP (`127.0.0.1` for this PC only, a detected LAN IP like `192.168.x.x`, or `0.0.0.0` for all local interfaces) and port (default `8765`, with a one-click **查空闲** port finder).
-2. Choose tool profile (`compact` 6-tool read-only advisor or `readonly` 50-tool advisor) and optional local OAuth passcode protection (off by default for instant direct loopback access).
-3. Click **▶ 保存并启动** → click **🩺 测连通** to verify live MCP `initialize` + `tools/list` handshake → click **📋 复制 URL** (`http://127.0.0.1:8765/mcp`) or **📋 通用 JSON / ✨ Gemini JSON**.
-4. No public tunnel or internet port exposure is ever created; closing the GUI cleanly terminates the local HTTP MCP server.
+### Mode B: External HTTPS + OAuth 2.0 (Client ID & Client Secret) via GUI
+Double-click `scripts\launch_gui.bat` to open the Advisor Companion GUI (**⚙️ 设置 → 🔒 外部应用 MCP 服务**):
+1. **Pick HTTPS mode**:
+   - **🔒 本地 HTTPS（自签名证书）**: binds local/LAN IP + port (e.g. `https://127.0.0.1:8765/mcp` or `https://<LAN-IP>:8765/mcp`) with an auto-generated persisted certificate (`~/.civ6-mcp/certs/local-mcp.crt`) — zero public exposure.
+   - **🌍 公网 HTTPS 域名**: required for **Google Cloud Gemini Custom Apps** (Google's cloud servers cannot reach private `127.0.0.1` / `192.168.x.x` IPs or trust self-signed certs); click **填 Tailscale** and run `tailscale funnel <port>` on demand during play.
+2. **OAuth Client ID + Client Secret + Passcode**:
+   - Auto-generated and persisted in the GUI (supports both `client_secret_post` and `Authorization: Basic`, plus RFC 7591 DCR).
+   - Copy **Server URL**, **OAuth Client ID**, and **OAuth Client Secret** straight into your external Gemini app, then enter the **Passcode** on the `/oauth/login` approval page.
+3. Click **▶ 保存并启动** → click **🩺 测连通** to verify live `/health`, OAuth metadata, 401 protection, and `/authorize` redirect. Closing the GUI cleanly stops the server.
 
-### Mode C: Optional Remote `streamable-http` + OAuth 2.0 (Official Gemini Web/App → Custom Apps)
+### Mode C: CLI / Headless Launchers (`scripts\start_local_http_mcp.bat` / `scripts\start_gemini_http_mcp.bat`)
 1. **Start the local OAuth-protected Streamable HTTP server** (defaults to `127.0.0.1:8765/mcp`, strict `compact` read-only profile, RFC 7591 Dynamic Client Registration restricted to `oauth-redirect.googleusercontent.com`, PKCE `S256`, local one-time passcode consent page, and 5-strike 15-minute brute-force lockout):
    ```powershell
    .\scripts\start_gemini_http_mcp.bat

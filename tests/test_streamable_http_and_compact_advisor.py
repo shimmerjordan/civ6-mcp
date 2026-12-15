@@ -380,3 +380,116 @@ class TestOAuthAndStreamableHttp:
             )
             assert prompts_res.status_code == 200
             assert "civ6_novice_advisor" in prompts_res.text
+
+    def test_static_oauth_client_id_and_secret_both_post_and_basic_auth(self):
+        """External clients providing static OAuth Client ID + Secret work via POST body AND Basic header."""
+        app, provider, _ = build_streamable_http_app(
+            profile="compact",
+            host="127.0.0.1",
+            port=8765,
+            scheme="https",
+            passcode="Pass!2026",
+            client_id="civ6-ext-id",
+            client_secret="SuperSecretKey!2026",
+            enable_auth=True,
+            allow_localhost_redirects=False,
+            stateless_http=True,
+        )
+        assert provider is not None
+        headers_host = {"Host": "127.0.0.1:8765"}
+
+        with TestClient(app, base_url="https://127.0.0.1:8765") as client:
+            for auth_style in ("post", "basic"):
+                verifier = f"verifier-string-with-sufficient-entropy-{auth_style}-12345"
+                challenge = (
+                    base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+                    .rstrip(b"=")
+                    .decode("ascii")
+                )
+                redir = f"https://oauth-redirect.googleusercontent.com/r/app-{auth_style}"
+
+                # 1. /authorize accepts any whitelisted Google redirect path without prior DCR
+                ar = client.get(
+                    "/authorize",
+                    headers=headers_host,
+                    params={
+                        "response_type": "code",
+                        "client_id": "civ6-ext-id",
+                        "redirect_uri": redir,
+                        "code_challenge": challenge,
+                        "code_challenge_method": "S256",
+                        "state": f"st-{auth_style}",
+                    },
+                    follow_redirects=False,
+                )
+                assert ar.status_code == 302
+                txn_id = parse_qs(urlparse(ar.headers["location"]).query)["txn"][0]
+
+                # 2. Approve on /oauth/login
+                lr = client.post(
+                    "/oauth/login",
+                    headers=headers_host,
+                    data={"txn": txn_id, "passcode": "Pass!2026"},
+                    follow_redirects=False,
+                )
+                assert lr.status_code == 302
+                code = parse_qs(urlparse(lr.headers["location"]).query)["code"][0]
+
+                # 3. Wrong secret MUST be rejected with 401
+                bad_tok = client.post(
+                    "/token",
+                    headers=headers_host,
+                    data={
+                        "grant_type": "authorization_code",
+                        "client_id": "civ6-ext-id",
+                        "client_secret": "WRONG-SECRET",
+                        "code": code,
+                        "redirect_uri": redir,
+                        "code_verifier": verifier,
+                    },
+                )
+                assert bad_tok.status_code == 401
+
+                # 4. Valid secret via POST body OR HTTP Basic Auth header succeeds!
+                if auth_style == "post":
+                    tok = client.post(
+                        "/token",
+                        headers=headers_host,
+                        data={
+                            "grant_type": "authorization_code",
+                            "client_id": "civ6-ext-id",
+                            "client_secret": "SuperSecretKey!2026",
+                            "code": code,
+                            "redirect_uri": redir,
+                            "code_verifier": verifier,
+                        },
+                    )
+                else:
+                    b64 = base64.b64encode(b"civ6-ext-id:SuperSecretKey!2026").decode("ascii")
+                    tok = client.post(
+                        "/token",
+                        headers={**headers_host, "Authorization": f"Basic {b64}"},
+                        data={
+                            "grant_type": "authorization_code",
+                            "code": code,
+                            "redirect_uri": redir,
+                            "code_verifier": verifier,
+                        },
+                    )
+                assert tok.status_code == 200, tok.text
+                access_token = tok.json()["access_token"]
+                assert access_token
+
+                # 5. Token unlocks /mcp
+                mr = client.post(
+                    "/mcp",
+                    headers={
+                        **headers_host,
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json, text/event-stream",
+                        "Content-Type": "application/json",
+                    },
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                )
+                assert mr.status_code == 200
+                assert "get_turn_briefing" in mr.text

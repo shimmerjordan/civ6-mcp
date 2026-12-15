@@ -21,12 +21,9 @@ from civ_mcp.gui.http_mcp_manager import (
 from civ_mcp.gui.pty_session import (
     PtySession,
     build_agy_launch_command,
-    build_cli_launch_command,
-    build_gemini_launch_command,
     build_shell_argv,
 )
 from civ_mcp.gui.server import GuiBackendState, WindowBridge, create_gui_app
-from civ_mcp.sources.gemini_delegate import build_gemini_headless_cmd
 
 
 class FakeWindowBridge(WindowBridge):
@@ -47,14 +44,12 @@ class FakePtySession:
         rows: int = 30,
         cols: int = 100,
         launch_agy: bool = False,
-        cli_provider: str | None = None,
         resume_id: str | None = None,
     ):
         self.settings = settings
         self.rows = rows
         self.cols = cols
         self.launch_agy = launch_agy
-        self.cli_provider = cli_provider or getattr(settings, "cli_provider", "agy")
         self.resume_id = resume_id
         self.written: list[str] = []
         self.resizes: list[tuple[int, int]] = []
@@ -65,8 +60,7 @@ class FakePtySession:
     def start(self) -> None:
         self._alive = True
         rid_s = f" resume={self.resume_id}" if self.resume_id else ""
-        prov_s = f" prov={self.cli_provider}" if self.cli_provider != "agy" else ""
-        self._out.put(f"READY launch_agy={self.launch_agy}{prov_s}{rid_s} {self.cols}x{self.rows}\r\n")
+        self._out.put(f"READY launch_agy={self.launch_agy}{rid_s} {self.cols}x{self.rows}\r\n")
 
     def is_alive(self) -> bool:
         return self._alive and not self.closed
@@ -174,52 +168,6 @@ class TestGuiConfig:
         assert "--dangerously-skip-permissions" not in cmd_def
         assert "--mode" not in cmd_def
 
-    def test_gemini_cli_launch_mcp_sync_sessions_and_delegation(self):
-        # 1. Gemini CLI launch command (Turbo -> --yolo --skip-trust, separate gemini_model)
-        s_gem = gui_cfg.GuiSettings(
-            cli_provider="gemini",
-            agy_mode="turbo",
-            gemini_model="gemini-2.5-pro",
-            local_player="scythia",
-        )
-        cmd_gem = build_gemini_launch_command(s_gem, resume_id="latest")
-        assert "gemini" in cmd_gem
-        assert "--yolo" in cmd_gem
-        assert "--skip-trust" in cmd_gem
-        assert "--model" in cmd_gem and "gemini-2.5-pro" in cmd_gem
-        assert "--resume" in cmd_gem and "latest" in cmd_gem
-        assert build_cli_launch_command(s_gem) == build_gemini_launch_command(s_gem)
-
-        # Non-turbo Gemini mode uses --approval-mode auto_edit
-        s_auto = gui_cfg.GuiSettings(cli_provider="gemini", agy_mode="auto")
-        cmd_auto = build_gemini_launch_command(s_auto)
-        assert "--yolo" not in cmd_auto
-        assert "--approval-mode" in cmd_auto and "auto_edit" in cmd_auto
-
-        # 2. Gemini MCP add command includes -s user --trust --no-sync
-        mcp_cmd = gui_cfg.build_gemini_mcp_add_args(s_gem, gemini_bin="gemini.cmd")
-        assert mcp_cmd[:5] == ["gemini.cmd", "mcp", "add", "-s", "user"]
-        assert "--trust" in mcp_cmd
-        assert "CIV_MCP_READ_ONLY=1" in mcp_cmd
-        assert "--no-sync" in mcp_cmd
-
-        # 3. Gemini session parser
-        sample = (
-            "Available sessions for this project (2):\n"
-            "  1. Scythia T86 build review (2 hours ago) [a1b2c3d4-1111-2222-3333-444455556666]\n"
-            "  2. Endgame war plan (1 day ago) [b2c3d4e5-1111-2222-3333-444455556666]\n"
-        )
-        parsed = gui_storage.parse_gemini_sessions_output(sample)
-        assert parsed["total_count"] == 2
-        assert parsed["conversations"][0]["resume_arg"] == "1"
-        assert parsed["conversations"][0]["provider"] == "gemini"
-
-        # 4. Headless delegation command
-        h_cmd = build_gemini_headless_cmd("Analyze T86", gemini_bin="gemini.cmd", model="gemini-3.5-flash")
-        assert h_cmd[0] == "gemini.cmd" and "-p" in h_cmd and "Analyze T86" in h_cmd
-        assert "--model" in h_cmd and "gemini-3.5-flash" in h_cmd
-        assert "__none__" in h_cmd
-
     def test_install_observer_mod_copies_files(self, tmp_path):
         repo_root = Path(__file__).resolve().parents[1]
         mods_dir = tmp_path / "Mods"
@@ -300,12 +248,6 @@ class TestGuiServerAndWebSocket:
             assert "READY launch_agy=True 110x35" in msg2["data"]
             assert created[0].closed is True
 
-            # Restart switching provider to 'gemini' passes cli_provider='gemini'
-            ws.send_json({"type": "restart", "cols": 110, "rows": 35, "launch_agy": True, "provider": "gemini"})
-            msg3 = ws.receive_json()
-            assert "prov=gemini" in msg3["data"]
-            assert created[-1].cli_provider == "gemini"
-
         assert created[-1].closed is True
 
 
@@ -338,19 +280,21 @@ class TestGuiLocalHttpMcpController:
         assert "192.168.1.42:*" in sec.allowed_hosts
         assert "http://192.168.1.42:*" in sec.allowed_origins
 
-        # Presets and URL computation
+        # Presets and URL computation (default self-signed HTTPS!)
         presets = get_available_bind_hosts()
         assert presets[0]["value"] == "127.0.0.1"
         assert any(p["value"] == "0.0.0.0" for p in presets)
-        urls = compute_local_mcp_urls("192.168.1.42", 8765)
-        assert urls["primary_mcp_url"] == "http://192.168.1.42:8765/mcp"
+        urls = compute_local_mcp_urls("192.168.1.42", 8765, tls_mode="self_signed")
+        assert urls["primary_mcp_url"] == "https://192.168.1.42:8765/mcp"
+        assert urls["authorize_url"] == "https://192.168.1.42:8765/authorize"
+        assert urls["token_url"] == "https://192.168.1.42:8765/token"
         assert urls["is_loopback_only"] is False
-        assert "httpUrl" in urls["gemini_config_json"]
 
-    def test_gui_local_http_mcp_start_probe_oauth_restart_and_stop(self, tmp_path):
-        """Real end-to-end local IP + port HTTP MCP lifecycle managed by the GUI backend."""
+    def test_gui_local_https_and_oauth_id_secret_lifecycle(self, tmp_path):
+        """Real end-to-end local HTTPS + static OAuth Client ID/Secret managed by GUI."""
         state = GuiBackendState(
             settings_path=tmp_path / "gui.json",
+            data_dir=tmp_path / "data",
             token="test-secret-token",
         )
         app = create_gui_app(state)
@@ -359,66 +303,71 @@ class TestGuiLocalHttpMcpController:
         port = find_free_local_port("127.0.0.1", 18765)
 
         try:
-            # HTML contains the local HTTP MCP configuration controls
+            # HTML has HTTPS + OAuth ID/Secret controls AND zero built-in Gemini CLI switcher!
             html = client.get("/").text
             assert "localHttpMcpCard" in html
-            assert "httpHostInput" in html
-            assert "httpPortInput" in html
+            assert "httpClientIdInput" in html
+            assert "httpClientSecretInput" in html
+            assert "httpTlsModeSel" in html
+            assert "provGemBtn" not in html
+            assert "cliProviderSel" not in html
+            assert "delegate_gemini" not in html
 
-            # Free-port helper endpoint works
-            fp = client.get(f"/api/http-mcp/free-port?host=127.0.0.1&start_port={port}", headers=headers)
-            assert fp.status_code == 200
-            assert 1024 <= fp.json()["port"] <= 65535
+            # Regenerate OAuth credentials endpoint creates fresh persisted credentials
+            regen = client.post("/api/http-mcp/regenerate-oauth", headers=headers)
+            assert regen.status_code == 200
+            cid = regen.json()["settings"]["http_mcp_client_id"]
+            csec = regen.json()["settings"]["http_mcp_client_secret"]
+            assert cid.startswith("civ6-advisor-")
+            assert len(csec) >= 20
 
-            # 1. Start in direct local mode (127.0.0.1 + port, no OAuth, compact 6 tools)
+            # 1. Start in native local HTTPS + OAuth Client ID/Secret mode (no public exposure!)
             start_res = client.post(
                 "/api/http-mcp/start",
                 headers=headers,
                 json={
+                    "http_mcp_tls_mode": "self_signed",
                     "http_mcp_host": "127.0.0.1",
                     "http_mcp_port": port,
                     "http_mcp_profile": "compact",
-                    "http_mcp_auth": False,
+                    "http_mcp_auth": True,
+                    "http_mcp_client_id": "civ6-my-client",
+                    "http_mcp_client_secret": "MySuperSecret!999",
+                    "http_mcp_passcode": "LocalPass!2026",
                 },
             )
             assert start_res.status_code == 200
             st = start_res.json()
             assert st["ok"] is True, st
             assert st["running"] is True
-            assert st["primary_mcp_url"] == f"http://127.0.0.1:{port}/mcp"
+            assert st["primary_mcp_url"] == f"https://127.0.0.1:{port}/mcp"
+            assert st["client_id"] == "civ6-my-client"
+            assert st["client_secret"] == "MySuperSecret!999"
             assert st["tool_count"] == 6
-            assert st["auth_enabled"] is False
+            assert (tmp_path / "data" / "certs" / "local-mcp.crt").exists()
 
-            # 2. Active MCP probe verifies real JSON-RPC initialize + tools/list
+            # 2. Active probe over native HTTPS verifies metadata=200, unauth /mcp=401, and /authorize->login
             probe_res = client.post("/api/http-mcp/test", headers=headers)
             assert probe_res.status_code == 200
-            pr = probe_res.json()
-            assert pr["ok"] is True, pr
-            assert "get_turn_briefing" in pr["tools"]
-            assert len(pr["tools"]) == 6
+            assert probe_res.json()["ok"] is True, probe_res.json()
 
-            # 3. Restart with local OAuth passcode protection enabled
+            # 3. Restart in plain local HTTP direct mode (no auth) and verify JSON-RPC tools/list
             restart_res = client.post(
                 "/api/http-mcp/restart",
                 headers=headers,
                 json={
+                    "http_mcp_tls_mode": "http",
                     "http_mcp_host": "127.0.0.1",
                     "http_mcp_port": port,
                     "http_mcp_profile": "compact",
-                    "http_mcp_auth": True,
-                    "http_mcp_passcode": "LocalPass!2026",
+                    "http_mcp_auth": False,
                 },
             )
             assert restart_res.status_code == 200
-            st2 = restart_res.json()
-            assert st2["ok"] is True, st2
-            assert st2["running"] is True
-            assert st2["auth_enabled"] is True
-            assert st2["passcode"] == "LocalPass!2026"
-
-            # Probe in OAuth mode verifies metadata=200 & unauth /mcp=401
+            assert restart_res.json()["ok"] is True, restart_res.json()
             probe2 = client.post("/api/http-mcp/test", headers=headers).json()
             assert probe2["ok"] is True, probe2
+            assert "get_turn_briefing" in probe2["tools"]
 
             # 4. Stop cleanly terminates process
             stop_res = client.post("/api/http-mcp/stop", headers=headers)
