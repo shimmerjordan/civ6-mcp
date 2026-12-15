@@ -3564,7 +3564,8 @@ def build_streamable_http_app(
     if eff_profile not in ("compact", "readonly"):
         eff_profile = "compact"
 
-    issuer = (public_url or f"http://{host}:{port}").rstrip("/")
+    connect_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    issuer = (public_url or f"http://{connect_host}:{port}").rstrip("/")
     oauth_provider: Civ6OAuthProvider | None = None
     auth_settings = None
     if enable_auth:
@@ -3607,6 +3608,9 @@ def build_streamable_http_app(
             {
                 "status": "ok",
                 "profile": eff_profile,
+                "host": host,
+                "port": port,
+                "mcp_url": f"{issuer}/mcp",
                 "oauth_enabled": bool(oauth_provider is not None),
                 "tools": sorted(t.name for t in http_mcp._tool_manager.list_tools()),
             }

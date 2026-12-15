@@ -20,8 +20,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import html
+import ipaddress
 import os
 import secrets
+import socket
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -505,25 +507,107 @@ class Civ6OAuthProvider(
         )
 
 
+def detect_local_ipv4_addresses() -> list[str]:
+    """Return local non-loopback IPv4 addresses (primary LAN IP first, zero external traffic)."""
+    seen: list[str] = []
+
+    def _add(ip: str) -> None:
+        s = (ip or "").strip()
+        if not s or s in seen:
+            return
+        try:
+            addr = ipaddress.IPv4Address(s)
+        except ValueError:
+            return
+        if addr.is_loopback or addr.is_link_local or addr.is_unspecified:
+            return
+        seen.append(s)
+
+    # Primary outbound interface lookup via UDP connect (OS route table only, sends 0 packets)
+    for probe in ("10.255.255.255", "192.0.2.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((probe, 1))
+                _add(sock.getsockname()[0])
+        except OSError:
+            pass
+
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            _add(str(info[4][0]))
+    except OSError:
+        pass
+
+    return seen
+
+
 def build_transport_security(
     *,
     public_url: str | None = None,
     host: str = "127.0.0.1",
+    extra_hosts: list[str] | None = None,
 ) -> TransportSecuritySettings:
-    """Allow loopback + the configured HTTPS tunnel host (Tailscale Funnel / Cloudflare Tunnel)."""
-    allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
-    allowed_origins = ["http://127.0.0.1:*", "http://localhost:*", "https://127.0.0.1:*", "https://localhost:*"]
-    if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
-        allowed_hosts.extend([host, f"{host}:*"])
+    """Allow loopback + bound LAN/local IPs + optional HTTPS tunnel host."""
+    allowed_hosts: list[str] = [
+        "127.0.0.1",
+        "127.0.0.1:*",
+        "localhost",
+        "localhost:*",
+        "[::1]",
+        "[::1]:*",
+    ]
+    allowed_origins: list[str] = [
+        "http://127.0.0.1",
+        "http://127.0.0.1:*",
+        "http://localhost",
+        "http://localhost:*",
+        "https://127.0.0.1",
+        "https://127.0.0.1:*",
+        "https://localhost",
+        "https://localhost:*",
+    ]
+
+    def _allow_host(h: str) -> None:
+        clean = (h or "").strip().lower()
+        if not clean or clean in ("0.0.0.0", "::", "*"):
+            return
+        for entry in (clean, f"{clean}:*"):
+            if entry not in allowed_hosts:
+                allowed_hosts.append(entry)
+        for origin in (
+            f"http://{clean}",
+            f"http://{clean}:*",
+            f"https://{clean}",
+            f"https://{clean}:*",
+        ):
+            if origin not in allowed_origins:
+                allowed_origins.append(origin)
+
+    if host in ("0.0.0.0", "::", ""):
+        for local_ip in detect_local_ipv4_addresses():
+            _allow_host(local_ip)
+        try:
+            _allow_host(socket.gethostname())
+        except OSError:
+            pass
+    elif host not in ("127.0.0.1", "localhost", "::1"):
+        _allow_host(host)
+
+    for h in extra_hosts or []:
+        _allow_host(h)
+
     if public_url:
         parsed = urlparse(public_url)
         pub_host = (parsed.hostname or "").lower()
         if pub_host:
-            allowed_hosts.extend([pub_host, f"{pub_host}:*"])
+            _allow_host(pub_host)
             scheme = parsed.scheme or "https"
-            allowed_origins.append(f"{scheme}://{pub_host}")
             if parsed.port:
-                allowed_origins.append(f"{scheme}://{pub_host}:{parsed.port}")
+                origin = f"{scheme}://{pub_host}:{parsed.port}"
+                if origin not in allowed_origins:
+                    allowed_origins.append(origin)
+
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=allowed_hosts,

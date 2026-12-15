@@ -25,6 +25,7 @@ from civ_mcp.gui.config import (
     save_settings,
     sync_all_mcp_configs,
 )
+from civ_mcp.gui.http_mcp_manager import LocalHttpMcpManager, find_free_local_port
 from civ_mcp.gui.pty_session import PtySession, build_cli_launch_command
 from civ_mcp.gui.storage import (
     clean_agy_conversations,
@@ -73,9 +74,17 @@ class SettingsUpdate(BaseModel):
     sidebar_collapsed: bool | None = None
     font_size: int | None = None
     read_only: bool | None = None
+    mcp_profile: str | None = None
     log_scope: str | None = None
     local_player: str | None = None
     mcp_server_name: str | None = None
+    http_mcp_host: str | None = None
+    http_mcp_port: int | None = None
+    http_mcp_profile: str | None = None
+    http_mcp_auth: bool | None = None
+    http_mcp_passcode: str | None = None
+    http_mcp_auto_start: bool | None = None
+    http_mcp_stateless: bool | None = None
     cli_provider: str | None = None
     agy_model: str | None = None
     agy_effort: str | None = None
@@ -137,6 +146,16 @@ class OpenFolderRequest(BaseModel):
     path: str | None = None
 
 
+class HttpMcpActionRequest(BaseModel):
+    http_mcp_host: str | None = None
+    http_mcp_port: int | None = None
+    http_mcp_profile: str | None = None
+    http_mcp_auth: bool | None = None
+    http_mcp_passcode: str | None = None
+    http_mcp_auto_start: bool | None = None
+    http_mcp_stateless: bool | None = None
+
+
 class GuiBackendState:
     """Holds live GUI settings, active PTY sessions, and auth token."""
 
@@ -150,6 +169,7 @@ class GuiBackendState:
         window_bridge: WindowBridge | None = None,
         token: str | None = None,
         pty_factory: Callable[..., PtySession] = PtySession,
+        http_mcp_manager: LocalHttpMcpManager | None = None,
     ) -> None:
         self.settings_path = settings_path
         self._explicit_data_dir = data_dir
@@ -159,6 +179,7 @@ class GuiBackendState:
         self.window_bridge = window_bridge or WindowBridge()
         self.token = token or secrets.token_urlsafe(24)
         self.pty_factory = pty_factory
+        self.http_mcp = http_mcp_manager or LocalHttpMcpManager()
         self.active_sessions: set[PtySession] = set()
         self._cached_models: dict[str, list[dict[str, str]]] = {}
 
@@ -174,6 +195,7 @@ class GuiBackendState:
         for sess in list(self.active_sessions):
             sess.close()
         self.active_sessions.clear()
+        self.http_mcp.stop()
 
 
 def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
@@ -203,6 +225,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
             "settings": st.settings.to_dict(),
             "agy_command": build_cli_launch_command(st.settings),
             "active_context": load_active_context(data_dir=st.data_dir).to_dict(),
+            "http_mcp": st.http_mcp.status(st.settings),
         }
 
     @app.post("/api/config")
@@ -230,9 +253,72 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
         return {
             "settings": st.settings.to_dict(),
             "agy_command": build_cli_launch_command(st.settings),
+            "http_mcp": st.http_mcp.status(st.settings),
             "sync_ok": sync_ok,
             "sync_message": sync_msg,
         }
+
+    # ------------------------------------------------------------------
+    # Local / LAN Streamable HTTP MCP Server Controller (No Public Exposure)
+    # ------------------------------------------------------------------
+
+    def _apply_http_mcp_overrides(payload: HttpMcpActionRequest | None) -> None:
+        if payload is None:
+            return
+        updates = payload.model_dump(exclude_none=True)
+        if not updates:
+            return
+        merged = st.settings.to_dict()
+        merged.update(updates)
+        st.settings = GuiSettings.from_dict(merged)
+        save_settings(st.settings, st.settings_path)
+
+    @app.get("/api/http-mcp/status")
+    async def api_http_mcp_status(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        return st.http_mcp.status(st.settings)
+
+    @app.post("/api/http-mcp/start")
+    async def api_http_mcp_start(
+        payload: HttpMcpActionRequest | None = None,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        _apply_http_mcp_overrides(payload)
+        res = await asyncio.to_thread(st.http_mcp.start, st.settings, data_dir=st.data_dir)
+        res["settings"] = st.settings.to_dict()
+        return res
+
+    @app.post("/api/http-mcp/restart")
+    async def api_http_mcp_restart(
+        payload: HttpMcpActionRequest | None = None,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        _apply_http_mcp_overrides(payload)
+        res = await asyncio.to_thread(st.http_mcp.restart, st.settings, data_dir=st.data_dir)
+        res["settings"] = st.settings.to_dict()
+        return res
+
+    @app.post("/api/http-mcp/stop")
+    async def api_http_mcp_stop(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        return await asyncio.to_thread(st.http_mcp.stop, st.settings)
+
+    @app.post("/api/http-mcp/test")
+    async def api_http_mcp_test(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        return await asyncio.to_thread(st.http_mcp.probe_connection, st.settings)
+
+    @app.get("/api/http-mcp/free-port")
+    async def api_http_mcp_free_port(
+        host: str = "127.0.0.1",
+        start_port: int = 8765,
+        x_gui_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_token(x_gui_token)
+        port = await asyncio.to_thread(find_free_local_port, host, start_port)
+        return {"host": host, "port": port}
 
     @app.post("/api/sync-mcp")
     async def api_sync_mcp(x_gui_token: str | None = Header(default=None)) -> dict[str, Any]:
@@ -660,6 +746,7 @@ def create_gui_app(state: GuiBackendState | None = None) -> FastAPI:
             "local_player": bundle.logs.local_player.label if bundle.logs.local_player else None,
             "agy": agy_info,
             "gemini": gemini_info,
+            "http_mcp": st.http_mcp.status(st.settings),
         }
 
     # ------------------------------------------------------------------

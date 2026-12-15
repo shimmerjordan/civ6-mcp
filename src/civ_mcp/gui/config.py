@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -19,6 +20,22 @@ DEFAULT_SETTINGS_PATH = Path.home() / ".civ6-mcp" / "gui_settings.json"
 VALID_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max")
 VALID_AGY_MODES = ("turbo", "auto", "accept-edits", "plan", "")
 VALID_CLI_PROVIDERS = ("agy", "gemini")
+VALID_STDIO_MCP_PROFILES = ("readonly", "compact", "full")
+VALID_HTTP_MCP_PROFILES = ("compact", "readonly")
+
+
+def sanitize_local_bind_host(raw: str | None) -> str:
+    """Accept only loopback / local IP / ``0.0.0.0`` bind hosts (never public URLs)."""
+    val = (raw or "").strip().lower()
+    if not val:
+        return "127.0.0.1"
+    if val in ("127.0.0.1", "localhost", "0.0.0.0", "::1"):
+        return val
+    try:
+        ipaddress.ip_address(val)
+        return val
+    except ValueError:
+        return "127.0.0.1"
 
 
 def _default_repo_dir() -> str:
@@ -42,9 +59,19 @@ class GuiSettings:
 
     # Advisor / MCP configuration
     read_only: bool = True
+    mcp_profile: str = "readonly"  # "readonly" | "compact" | "full"
     log_scope: str = "fair"
     local_player: str = ""
     mcp_server_name: str = "civ6"
+
+    # Local Streamable HTTP MCP server (local / LAN IP + port only, no public exposure)
+    http_mcp_host: str = "127.0.0.1"
+    http_mcp_port: int = 8765
+    http_mcp_profile: str = "compact"  # "compact" | "readonly"
+    http_mcp_auth: bool = False  # False = local direct connect; True = local OAuth passcode
+    http_mcp_passcode: str = ""
+    http_mcp_auto_start: bool = False
+    http_mcp_stateless: bool = False
 
     # CLI engine launch options (agy or Gemini CLI independent quota)
     cli_provider: str = "agy"  # "agy" | "gemini"
@@ -79,6 +106,21 @@ class GuiSettings:
         self.agy_model = (self.agy_model or "").strip()
         self.gemini_model = (self.gemini_model or "").strip()
         self.mcp_server_name = (self.mcp_server_name or "civ6").strip() or "civ6"
+        raw_mp = (self.mcp_profile or "readonly").strip().lower()
+        self.mcp_profile = raw_mp if raw_mp in VALID_STDIO_MCP_PROFILES else "readonly"
+        if self.mcp_profile == "compact":
+            self.read_only = True
+        self.http_mcp_host = sanitize_local_bind_host(self.http_mcp_host)
+        try:
+            self.http_mcp_port = max(1024, min(65535, int(self.http_mcp_port)))
+        except (TypeError, ValueError):
+            self.http_mcp_port = 8765
+        raw_hp = (self.http_mcp_profile or "compact").strip().lower()
+        self.http_mcp_profile = raw_hp if raw_hp in VALID_HTTP_MCP_PROFILES else "compact"
+        self.http_mcp_auth = bool(self.http_mcp_auth)
+        self.http_mcp_passcode = (self.http_mcp_passcode or "").strip()
+        self.http_mcp_auto_start = bool(self.http_mcp_auto_start)
+        self.http_mcp_stateless = bool(self.http_mcp_stateless)
         self.data_dir = (self.data_dir or "").strip()
         if not self.working_dir or not Path(self.working_dir).exists():
             self.working_dir = _default_repo_dir()
@@ -198,12 +240,15 @@ def build_agy_mcp_add_args(settings: GuiSettings, agy_bin: str | None = None) ->
     cmd: list[str] = [exe, "mcp", "add"]
     if settings.read_only:
         cmd.extend(["--env", "CIV_MCP_READ_ONLY=1"])
+    if settings.mcp_profile == "compact":
+        cmd.extend(["--env", "CIV_MCP_PROFILE=compact"])
     if settings.log_scope:
         cmd.extend(["--env", f"CIV_MCP_LOG_SCOPE={settings.log_scope}"])
     if settings.local_player:
         cmd.extend(["--env", f"CIV_MCP_LOCAL_PLAYER={settings.local_player}"])
     if settings.data_dir:
         cmd.extend(["--env", f"CIV_MCP_DATA_DIR={settings.data_dir}"])
+    cmd.extend(["--env", "PYTHONUTF8=1", "--env", "PYTHONIOENCODING=utf-8"])
     cmd.extend(
         [
             settings.mcp_server_name,
@@ -258,12 +303,15 @@ def build_gemini_mcp_add_args(
     cmd: list[str] = [exe, "mcp", "add", "-s", "user", "--trust"]
     if settings.read_only:
         cmd.extend(["-e", "CIV_MCP_READ_ONLY=1"])
+    if settings.mcp_profile == "compact":
+        cmd.extend(["-e", "CIV_MCP_PROFILE=compact"])
     if settings.log_scope:
         cmd.extend(["-e", f"CIV_MCP_LOG_SCOPE={settings.log_scope}"])
     if settings.local_player:
         cmd.extend(["-e", f"CIV_MCP_LOCAL_PLAYER={settings.local_player}"])
     if settings.data_dir:
         cmd.extend(["-e", f"CIV_MCP_DATA_DIR={settings.data_dir}"])
+    cmd.extend(["-e", "PYTHONUTF8=1", "-e", "PYTHONIOENCODING=utf-8"])
     cmd.extend(
         [
             settings.mcp_server_name,
