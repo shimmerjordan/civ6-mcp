@@ -173,7 +173,7 @@ uv run --no-sync --directory F:\Games\civ6-mcp civ-mcp --transport stdio --profi
 ```
 
 ### Mode B: Local / LAN IP + Port via GUI (Zero Public Exposure, Recommended for Local Clients)
-Open the Advisor Companion GUI (`.\launch-advisor-gui.ps1` → **⚙️ 设置 → 🌐 本地 HTTP MCP 服务**):
+Double-click `scripts\launch_gui.bat` to open the Advisor Companion GUI (**⚙️ 设置 → 🌐 本地 HTTP MCP 服务**), or double-click `scripts\start_local_http_mcp.bat` to start headless on `http://127.0.0.1:8765/mcp`:
 1. Pick your local bind IP (`127.0.0.1` for this PC only, a detected LAN IP like `192.168.x.x`, or `0.0.0.0` for all local interfaces) and port (default `8765`, with a one-click **查空闲** port finder).
 2. Choose tool profile (`compact` 6-tool read-only advisor or `readonly` 50-tool advisor) and optional local OAuth passcode protection (off by default for instant direct loopback access).
 3. Click **▶ 保存并启动** → click **🩺 测连通** to verify live MCP `initialize` + `tools/list` handshake → click **📋 复制 URL** (`http://127.0.0.1:8765/mcp`) or **📋 通用 JSON / ✨ Gemini JSON**.
@@ -182,6 +182,8 @@ Open the Advisor Companion GUI (`.\launch-advisor-gui.ps1` → **⚙️ 设置 �
 ### Mode C: Optional Remote `streamable-http` + OAuth 2.0 (Official Gemini Web/App → Custom Apps)
 1. **Start the local OAuth-protected Streamable HTTP server** (defaults to `127.0.0.1:8765/mcp`, strict `compact` read-only profile, RFC 7591 Dynamic Client Registration restricted to `oauth-redirect.googleusercontent.com`, PKCE `S256`, local one-time passcode consent page, and 5-strike 15-minute brute-force lockout):
    ```powershell
+   .\scripts\start_gemini_http_mcp.bat
+   # or from PowerShell with custom options:
    .\scripts\start_gemini_http_mcp.ps1 -PublicUrl https://<your-node>.ts.net
    ```
 2. **Expose port `8765` on demand during your gaming session** (press `Ctrl+C` when done):
