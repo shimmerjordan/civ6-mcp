@@ -17,7 +17,6 @@ import pytest
 
 from civ_mcp.mentor import config as mc
 from civ_mcp.mentor.audio.hotkey import describe_combo
-from civ_mcp.mentor.checks import is_virtual_audio
 from civ_mcp.mentor.cli import _subcommand
 from civ_mcp.mentor.gui import controller as ctl
 from civ_mcp.mentor.gui.server import PanelServer
@@ -134,21 +133,6 @@ def test_describe_combo_uses_readable_names():
     assert describe_combo("mouse5") == "鼠标侧键 2"
     assert describe_combo("ctrl + space") == "Ctrl + 空格"
     assert describe_combo("f8") == "F8"
-
-
-@pytest.mark.parametrize(
-    ("name", "virtual"),
-    [
-        ("扬声器 (ToDesk Virtual Audio)", True),
-        ("CABLE Output (VB-Audio Virtual Cable)", True),
-        ("向日葵远程音频", True),
-        ("扬声器 (Realtek(R) Audio)", False),
-        ("耳机 (HyperX Cloud II)", False),
-        ("", False),
-    ],
-)
-def test_is_virtual_audio(name, virtual):
-    assert is_virtual_audio(name) is virtual
 
 
 @pytest.mark.parametrize(

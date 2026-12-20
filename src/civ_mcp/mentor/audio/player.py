@@ -104,7 +104,13 @@ def _scale(data: bytearray, volume: float) -> bytearray:
 
 
 class AudioPlayer:
-    """Always-open output stream that plays whatever is in its :class:`PcmQueue`."""
+    """Always-open output stream that plays whatever is in its :class:`PcmQueue`.
+
+    The queue outlives the stream: closing it and starting it on another
+    device (Windows' default changed) carries on with the speech in the
+    queue. :meth:`fail` is for a stream that cannot be opened again: it drops
+    the queue, so nothing waits for audio that will never play.
+    """
 
     def __init__(
         self, *, device: int | None = None, volume: float = 1.0, block_ms: int = 20
@@ -113,12 +119,14 @@ class AudioPlayer:
         self.device = device
         self.block_frames = int(SAMPLE_RATE * block_ms / 1000)
         self._stream = None
+        self.failed = False
 
     def start(self) -> None:
         import sounddevice as sd
 
         if self._stream is not None:
             return
+        self.failed = False
 
         def _callback(outdata, frames, time_info, status) -> None:  # PortAudio thread
             outdata[:] = self.queue.read(frames * BYTES_PER_SAMPLE)
@@ -134,9 +142,15 @@ class AudioPlayer:
         self._stream.start()
 
     def enqueue(self, pcm: bytes, tag: object = None) -> None:
-        self.queue.enqueue(pcm, tag)
+        if not self.failed:
+            self.queue.enqueue(pcm, tag)
 
     def stop(self) -> None:
+        self.queue.clear()
+
+    def fail(self) -> None:
+        """The device is gone for good: drop queued and future audio."""
+        self.failed = True
         self.queue.clear()
 
     @property

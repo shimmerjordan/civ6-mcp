@@ -10,6 +10,7 @@ so the mentor suspends the HUD there and only speaks.
 from __future__ import annotations
 
 import ctypes
+import gc
 import logging
 import queue
 import sys
@@ -28,7 +29,8 @@ WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 _KEY = "#010203"  # transparent colour key
 _COLOURS = {
-    "listening": "#7CFC9A",
+    "listening": "#8EC9FF",  # key down, waiting for a voice
+    "hearing": "#7CFC9A",  # a voice is coming in
     "thinking": "#FFD866",
     "answer": "#FFFFFF",
     "error": "#FF7A7A",
@@ -218,3 +220,17 @@ class Overlay:
             root.mainloop()
         except Exception:
             log.exception("HUD stopped")
+        finally:
+            # Tcl's interpreter must be deleted on the thread that created it.
+            # pump refers to itself and so keeps root alive after mainloop;
+            # left to the garbage collector, root would be freed later on
+            # another thread and Tcl would abort the whole process
+            # ("Tcl_AsyncDelete: async handler deleted by the wrong thread").
+            try:
+                root.destroy()
+            except Exception:
+                log.debug("HUD already destroyed", exc_info=True)
+            # Drop every reference to Tk here; collect what is left on this thread.
+            pump = place = set_visible = None  # type: ignore[assignment]
+            root = label = None  # type: ignore[assignment]
+            gc.collect()

@@ -302,6 +302,13 @@ def open_url(url: str) -> None:
     webbrowser.open(url)
 
 
+def open_sound_settings() -> None:
+    """Windows' Sound settings, where the default microphone and speaker are chosen."""
+    if not IS_WINDOWS:
+        raise OSError("sound settings are only on Windows")
+    os.startfile("ms-settings:sound")  # type: ignore[attr-defined]
+
+
 def open_console(argv: list[str], *, cwd: Path | None = None, title: str = "") -> None:
     """Run a command in its own console window that outlives this process."""
     if not IS_WINDOWS:

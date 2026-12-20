@@ -3,6 +3,11 @@
 The input stream stays open so the last few hundred milliseconds before the
 key press are already buffered: the first syllable is never cut off.
 Audio is 16 kHz mono 16-bit PCM, the format the recognisers expect.
+
+While the key is held, a simple level detector tells "key down, waiting"
+from "someone is talking", so the caption and the panel can show the
+difference. It never decides what gets recognised, except that a recording
+of pure silence (a muted or wrong microphone) is not sent at all.
 """
 
 from __future__ import annotations
@@ -17,9 +22,19 @@ log = logging.getLogger(__name__)
 SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2
 
+SPEECH_MIN_RMS = 0.006  # about -44 dBFS: anything quieter is not a voice
+SPEECH_OVER_FLOOR = 3.0  # ... and a voice is this many times the background noise
+SPEECH_BLOCKS = 4  # ... for this many blocks in a row (80 ms): longer than a key click
+SILENCE_RMS = 0.002  # about -54 dBFS: a recording never louder than this is silence
+
 
 class SegmentBuffer:
-    """Ring buffer for pre-roll plus the active recording (no audio I/O)."""
+    """Ring buffer for pre-roll plus the active recording (no audio I/O).
+
+    ``voiced`` turns true once the recording hears a voice, ``peak_rms`` is
+    the loudest block of the recording (pre-roll included); both keep their
+    value after :meth:`end` until the next :meth:`begin`.
+    """
 
     def __init__(
         self,
@@ -40,25 +55,54 @@ class SegmentBuffer:
         self._recording = False
         self._lock = threading.Lock()
         self.last_rms = 0.0
+        self.noise_floor = 0.0
+        self.voiced = False
+        self.peak_rms = 0.0
+        self._loud_blocks = 0
 
     @property
     def recording(self) -> bool:
         return self._recording
+
+    def speech_threshold(self) -> float:
+        return max(SPEECH_MIN_RMS, self.noise_floor * SPEECH_OVER_FLOOR)
 
     def push(self, block: bytes) -> None:
         rms = _rms_int16(block)
         with self._lock:
             self.last_rms = rms
             self._ring.append(block)
-            if self._recording and self._segment_bytes < self._max_bytes:
+            if not self._recording:
+                self._track_noise(rms)
+                return
+            if self._segment_bytes < self._max_bytes:
                 self._segment.append(block)
                 self._segment_bytes += len(block)
+            self.peak_rms = max(self.peak_rms, rms)
+            if not self.voiced:
+                if rms >= self.speech_threshold():
+                    self._loud_blocks += 1
+                    self.voiced = self._loud_blocks >= SPEECH_BLOCKS
+                else:
+                    self._loud_blocks = 0
+
+    def _track_noise(self, rms: float) -> None:
+        """Background level between recordings: follows quiet quickly, loud sounds slowly."""
+        if self.noise_floor <= 0.0:
+            self.noise_floor = rms
+        elif rms < self.noise_floor:
+            self.noise_floor = self.noise_floor * 0.7 + rms * 0.3
+        else:
+            self.noise_floor = self.noise_floor * 0.995 + rms * 0.005
 
     def begin(self) -> None:
         with self._lock:
             self._segment = list(self._ring)
             self._segment_bytes = sum(len(b) for b in self._segment)
             self._recording = True
+            self.voiced = False
+            self._loud_blocks = 0
+            self.peak_rms = max((_rms_int16(b) for b in self._segment), default=0.0)
 
     def end(self) -> bytes:
         with self._lock:
@@ -141,6 +185,16 @@ class MicRecorder:
     @property
     def level(self) -> float:
         return self.buffer.last_rms
+
+    @property
+    def voiced(self) -> bool:
+        """The recording (current or last) has heard a voice."""
+        return self.buffer.voiced
+
+    @property
+    def silent(self) -> bool:
+        """The recording (current or last) never rose above silence."""
+        return self.buffer.peak_rms < SILENCE_RMS
 
     def close(self) -> None:
         if self._stream is not None:

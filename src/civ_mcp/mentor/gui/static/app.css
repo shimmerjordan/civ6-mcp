@@ -72,6 +72,7 @@ a { color: var(--gold-2); }
 .dot.running { background: var(--ok); box-shadow: 0 0 0 3px rgba(77, 189, 134, 0.18); }
 .dot.starting, .dot.stopping { background: var(--warn); animation: pulse 1s infinite; }
 .dot.listening { background: var(--fail); animation: pulse 0.8s infinite; }
+.dot.armed { background: var(--info); animation: pulse 1.6s infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 .activity-line { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
 .restart-note { font-size: 12.5px; color: var(--warn); }
@@ -194,6 +195,7 @@ input[type="checkbox"] { accent-color: var(--gold); width: 16px; height: 16px; m
 .tile-value.good { color: var(--ok); }
 .tile-value.warn { color: var(--warn); }
 .tile-value.live { color: var(--fail); }
+.tile-value.ready { color: var(--info); }
 .tile-value.gold { color: var(--gold-2); }
 .status-line { color: var(--faint); font-size: 12px; margin: -8px 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -212,9 +214,13 @@ input[type="checkbox"] { accent-color: var(--gold); width: 16px; height: 16px; m
 .composer input[type="text"] { flex: 1; padding: 9px 12px; }
 .btn.talk { padding: 8px 14px; user-select: none; touch-action: none; }
 .btn.talk svg { width: 16px; height: 16px; }
-.btn.talk.active { background: var(--fail); border-color: var(--fail); color: #fff; animation: pulse 0.9s infinite; }
+/* key held: waiting for a voice (blue); a voice is coming in (red, pulsing) */
+.btn.talk.active { background: rgba(110, 167, 230, 0.18); border-color: var(--info); color: #d6e7fb; }
+.btn.talk.hearing { background: var(--fail); border-color: var(--fail); color: #fff; animation: pulse 0.9s infinite; }
 .ready-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 12px; font-size: 13px; }
 .ready-grid .k { color: var(--muted); }
+.warn-text { color: var(--warn); }
+#device-now { margin: 6px 0 4px; }
 .notes { margin: 8px 0 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
 
 /* ---------- mod ---------- */

@@ -2,8 +2,10 @@
 
 The panel starts this process and talks to it over pipes, one JSON object per
 line. stdout carries events (``hello``, ``ready``, ``status`` every second,
-``question``, ``answer_partial``, ``answer_done``, ``say``, ``hud``, ``log``,
-``error``, ``stopped``); stdin carries commands::
+``listening`` when the talk key goes down, ``hearing`` once a voice comes in,
+``recognizing``, ``idle``, ``question``, ``answer_partial``, ``answer_done``,
+``say``, ``hud``, ``devices`` after following Windows to another sound
+device, ``log``, ``error``, ``stopped``); stdin carries commands::
 
     {"cmd": "ask", "text": "...", "speak": true}   a typed question
     {"cmd": "ptt", "down": true|false}             the panel's talk button
@@ -213,6 +215,38 @@ def handle_command(mentor: Any, writer: EventWriter, cmd: dict[str, Any]) -> Non
         writer.emit("error", text=f"未知命令：{name}")
 
 
+async def warm_stt(stt: Any, writer: EventWriter) -> None:
+    """Load the speech recognisers now, and say which ones work (only those)."""
+    from civ_mcp.mentor import deps
+
+    if stt is None or not hasattr(stt, "warmup"):
+        return
+    t0 = time.perf_counter()
+    try:
+        await asyncio.to_thread(stt.warmup)
+    except Exception as exc:
+        writer.emit("error", text=f"语音识别不可用：{deps.explain(exc)}")
+        return
+    failed = getattr(stt, "warmup_errors", {}) or {}
+    for name, exc in failed.items():
+        writer.emit(
+            "log",
+            level="warning",
+            text=f"语音识别 {name} 加载失败，改用备用：{deps.explain(exc)}",
+        )
+    working = [
+        getattr(e, "name", "")
+        for e in getattr(stt, "engines", [])
+        if getattr(e, "name", "") not in failed
+    ]
+    writer.emit(
+        "log",
+        level="info",
+        text=f"语音识别已就绪：{'、'.join(working) or stt.name}"
+        f"（加载 {time.perf_counter() - t0:.1f} 秒）",
+    )
+
+
 async def serve(
     mentor: Any,
     writer: EventWriter,
@@ -256,23 +290,8 @@ async def serve(
                     log.debug("status failed", exc_info=True)
             await asyncio.sleep(0.2)
 
-    async def warm_stt() -> None:
-        stt = mentor.parts.stt
-        if stt is None or not hasattr(stt, "warmup"):
-            return
-        t0 = time.perf_counter()
-        try:
-            await asyncio.to_thread(stt.warmup)
-            writer.emit(
-                "log",
-                level="info",
-                text=f"语音识别已就绪（加载 {time.perf_counter() - t0:.1f} 秒）",
-            )
-        except Exception as exc:
-            writer.emit("error", text=f"语音识别模型加载失败：{exc}")
-
     tick = asyncio.ensure_future(ticker())
-    mentor._spawn(warm_stt())
+    mentor._spawn(warm_stt(mentor.parts.stt, writer))
     writer.emit("ready", **ready_info)
     try:
         await mentor.run()
@@ -382,6 +401,8 @@ def run_engine(
         ),
         "hud": mentor.hud.inner is not None,
     }
+    if parts.devices is not None:
+        ready_info["devices"] = parts.devices.describe(parts.mic, parts.player)
     code = 0
     try:
         asyncio.run(serve(mentor, writer, bridge, sys.stdin, ready_info=ready_info))

@@ -94,10 +94,12 @@
   const keyLabel = (spec) => spec.split("+").map((p) => KEY_NAMES[p.trim().toLowerCase()] || p.trim().toUpperCase()).join(" + ");
   const hotkeysText = (list) => (list || []).map(keyLabel).join(" 或 ");
   const ENGINE_TEXT = { stopped: "已停止", starting: "启动中…", running: "运行中", stopping: "停止中…" };
+  // listening: the talk key is down, nobody talks yet; hearing: a voice is coming in.
   const ACTIVITY = {
-    listening: ["正在听…", "live"], recognizing: ["识别中…", "gold"], answering: ["思考中…", "gold"],
-    speaking: ["正在说…", "good"], idle: ["待命", ""],
+    listening: ["请说话…", "ready"], hearing: ["正在听你说…", "live"], recognizing: ["识别中…", "gold"],
+    answering: ["思考中…", "gold"], speaking: ["正在说…", "good"], idle: ["待命", ""],
   };
+  const ACTIVITY_SUB = { listening: "已按下说话键，开口说吧", hearing: "说完松开，导师就回答", idle: "按住说话键提问" };
   const SOURCE = {
     mod: ["观察 Mod", "good"], mod_stale: ["观察 Mod（暂停）", "warn"], netlog: ["联机日志", "gold"], none: ["暂无", ""],
   };
@@ -110,7 +112,7 @@
   const SOURCE_TEXT = { panel: "面板", engine: "导师", "engine-stderr": "导师输出", page: "页面" };
   const TASK_NAME = {
     checks: "自检", install_mod: "安装 Mod", export_mod: "生成安装包", download_model: "下载识别模型",
-    install_qoder: "安装 Qoder", qoder_status: "检查 Qoder 登录", qoder_models: "读取 Qoder 模型", tts_test: "试听",
+    install_deps: "安装组件", install_qoder: "安装 Qoder", qoder_status: "检查 Qoder 登录", qoder_models: "读取 Qoder 模型", tts_test: "试听",
     mic_test: "麦克风测试", bench: "延迟测试", briefing_preview: "读取对局数据", sapi_voices: "读取系统语音",
     list_models: "读取模型列表", test_model: "测试模型", move_tools: "移动工具文件夹", agy_sync: "注册到 agy",
     agy_status: "读取 agy 账号", agy_models: "读取 agy 模型", conversations: "读取会话", conv_compact: "压缩会话",
@@ -118,7 +120,7 @@
     storage: "统计存储", storage_export: "导出备份", data_dir: "更换数据文件夹",
   };
   const TASK_DONE = {
-    checks: "检查完成", install_mod: "安装完成", export_mod: "安装包已生成", download_model: "下载完成",
+    checks: "检查完成", install_mod: "安装完成", export_mod: "安装包已生成", download_model: "下载完成", install_deps: "组件已装好",
     install_qoder: "安装完成", qoder_status: "已检查", qoder_models: "已读取", tts_test: "播放完成",
     mic_test: "测试完成", bench: "测试完成", briefing_preview: "已刷新", sapi_voices: "已读取",
     list_models: "已读取", test_model: "测试完成", move_tools: "已移动", agy_sync: "已注册到 agy",
@@ -132,6 +134,8 @@
   let page = "home";
   let liveStatus = null;
   let activity = "idle";
+  let talking = false; // the panel's talk button is held
+  const talk = $("#btn-talk");
   let hudHidden = false;
   let settingsDirty = false;
   let transcriptShown = false;
@@ -288,7 +292,17 @@
     line.classList.toggle("hidden", !running);
     const [text, tone] = ACTIVITY[activity] || ACTIVITY.idle;
     $("#activity-label").textContent = text;
-    $("#activity-dot").className = "dot " + (activity === "listening" ? "listening" : tone === "gold" ? "starting" : running ? "running" : "");
+    $("#activity-dot").className = "dot " + (activity === "hearing" ? "listening" : activity === "listening" ? "armed" : tone === "gold" ? "starting" : running ? "running" : "");
+    renderTalk();
+  }
+
+  // The talk button shows the same states, whether it or the in-game key is held.
+  function renderTalk() {
+    const hearing = activity === "hearing";
+    const held = talking || activity === "listening" || hearing;
+    talk.classList.toggle("active", held && !hearing);
+    talk.classList.toggle("hearing", hearing);
+    $("#talk-label").textContent = hearing ? "正在听…" : held ? "请说话…" : "按住说话";
   }
 
   $("#engine-btn").addEventListener("click", () => {
@@ -326,7 +340,9 @@
     qoder_login: { label: "登录 Qoder", run: () => run("qoder_login", {}, "已打开 Qoder 登录窗口，在浏览器里登录后点“检查登录”") },
     download_model: { label: "下载模型", run: () => { go("components"); run("download_model"); } },
     install_mod: { label: "一键安装", run: () => run("install_mod") },
-    pick_audio: { label: "选择设备", run: () => { go("settings"); $("#sec-devices").scrollIntoView({ block: "start" }); } },
+    pick_audio: { label: "选择设备", run: () => { go("settings"); $("#device-pin").open = true; $("#sec-devices").scrollIntoView({ block: "start" }); } },
+    sound_settings: { label: "Windows 声音设置", run: () => run("open_sound_settings") },
+    install_deps: { label: "安装组件", run: () => run("install_deps", {}, "正在安装组件，装好后会提示") },
   };
 
   function renderSetup() {
@@ -384,7 +400,7 @@
     const winSub = st.window === "exclusive" ? "字幕会隐藏；建议改成无边框" : st.window === "none" ? "游戏没在运行" : hudHidden ? "字幕已隐藏" : "";
     setTile("window", WINDOW[st.window] || st.window || "—", winSub, st.window === "exclusive" ? "warn" : "");
     const [actText, actTone] = ACTIVITY[activity] || ACTIVITY.idle;
-    setTile("activity", actText, activity === "idle" ? "按住说话键提问" : "", actTone);
+    setTile("activity", actText, ACTIVITY_SUB[activity] || "", actTone);
     $("#status-line").textContent = st.line || "";
     renderActivity();
   }
@@ -405,7 +421,14 @@
     add("回合提醒", (r.briefing || []).join(" → ") || "关闭或不可用");
     add("语音识别", (r.stt || []).join(" → ") || "不可用");
     add("语音合成", (r.tts || []).join(" → ") || "不可用");
-    add("麦克风 / 扬声器", (r.mic ? "麦克风已打开" : "麦克风不可用") + "，" + (r.speaker ? "扬声器已打开" : "扬声器不可用"));
+    const d = r.devices;
+    if (d) {
+      const show = (name, follows, error) => (name ? name + (follows ? "（跟随 Windows）" : "（指定）") : "不可用" + (error ? "：" + error : ""));
+      add("麦克风", show(d.input, d.input_follows, d.input_error));
+      add("扬声器", show(d.output, d.output_follows, d.output_error));
+    } else {
+      add("麦克风 / 扬声器", (r.mic ? "麦克风已打开" : "麦克风不可用") + "，" + (r.speaker ? "扬声器已打开" : "扬声器不可用"));
+    }
     add("字幕", r.hud ? "开启" : "关闭");
     $("#ready-notes").replaceChildren(...(r.notes || []).map((n) => el("li", {}, n)));
   }
@@ -506,13 +529,12 @@
     }
   });
 
-  // Hold-to-talk button: the same as the in-game key.
-  const talk = $("#btn-talk");
-  let talking = false;
+  // Hold-to-talk button: the same as the in-game key. Held, it turns blue
+  // ("请说话…"); once the mentor hears a voice, red ("正在听…"): see renderTalk.
   function stopTalk() {
     if (!talking) return;
     talking = false;
-    talk.classList.remove("active");
+    renderTalk();
     act("ptt", { down: false }).catch(() => {});
   }
   talk.addEventListener("pointerdown", (e) => {
@@ -523,7 +545,7 @@
     }
     talk.setPointerCapture(e.pointerId);
     talking = true;
-    talk.classList.add("active");
+    renderTalk();
     act("ptt", { down: true }).catch((err) => {
       toast(err.message, "error");
       stopTalk();
@@ -548,10 +570,6 @@
     return pairs;
   }
 
-  function deviceLabel(name, virtual) {
-    return virtual.includes(name) ? name + "  ⚠ 虚拟声卡" : name;
-  }
-
   function fillOptions() {
     const o = S.options;
     setOptions($("#hotkey-preset"), [...o.hotkey_presets, ["__custom", "自定义（在右边编辑）"]]);
@@ -560,10 +578,10 @@
     setOptions(field("tts.edge_voice"), withCurrent(o.edge_voices, current("tts.edge_voice")));
     setOptions(field("tts.sapi_voice"), withCurrent([["", "自动（优先中文语音）"], ...(o.sapi_voices || []).map((v) => [v, v])], current("tts.sapi_voice")));
     const dev = o.devices || {};
-    const virtual = dev.virtual || [];
-    const def = (name) => (name ? `跟随系统默认（${deviceLabel(name, virtual)}）` : "跟随系统默认");
-    setOptions(field("audio.input_device"), withCurrent([["", def(dev.default_input)], ...(dev.input || []).map((n) => [n, deviceLabel(n, virtual)])], current("audio.input_device")));
-    setOptions(field("audio.output_device"), withCurrent([["", def(dev.default_output)], ...(dev.output || []).map((n) => [n, deviceLabel(n, virtual)])], current("audio.output_device")));
+    const def = (name) => (name ? `跟随 Windows（现在是 ${name}）` : "跟随 Windows 默认设备");
+    setOptions(field("audio.input_device"), withCurrent([["", def(dev.default_input)], ...(dev.input || []).map((n) => [n, n])], current("audio.input_device")));
+    setOptions(field("audio.output_device"), withCurrent([["", def(dev.default_output)], ...(dev.output || []).map((n) => [n, n])], current("audio.output_device")));
+    renderDeviceNow();
     const rate = field("tts.edge_rate");
     const rateNow = current("tts.edge_rate");
     if (rateNow && ![...rate.options].some((opt) => opt.value === rateNow)) rate.append(el("option", { value: rateNow }, rateNow));
@@ -577,7 +595,9 @@
     }
     syncPresets();
     syncRanges();
-    updateDeviceHints();
+    renderDeviceNow();
+    // The device pickers stay folded away unless a device is pinned.
+    $("#device-pin").open = !!(S.settings["audio.input_device"] || S.settings["audio.output_device"]);
     setDirty(false);
   }
 
@@ -596,15 +616,20 @@
     }
   }
 
-  function updateDeviceHints() {
+  // What the mentor records from and plays to: Windows' default unless a device is pinned.
+  function renderDeviceNow() {
     const dev = (S.options && S.options.devices) || {};
-    const virtual = dev.virtual || [];
-    for (const [kind, hintId, what] of [["input", "#input-hint", "可能录不到你的声音"], ["output", "#output-hint", "玩游戏时可能听不到导师"]]) {
-      const chosen = field("audio." + kind + "_device").value || dev["default_" + kind] || "";
-      const hint = $(hintId);
-      const isVirtual = chosen && virtual.some((n) => n === chosen || chosen.includes(n) || n.includes(chosen));
-      hint.classList.toggle("hidden", !isVirtual);
-      hint.textContent = isVirtual ? `“${chosen}”是远程桌面或虚拟声卡，${what}。请选你实际使用的设备。` : "";
+    const grid = $("#device-now");
+    grid.replaceChildren();
+    if (dev.error) {
+      grid.append(el("span", { class: "k" }, "声音设备"), el("span", { class: "warn-text" }, dev.error));
+      return;
+    }
+    for (const [kind, label] of [["input", "麦克风"], ["output", "扬声器"]]) {
+      const pinned = field("audio." + kind + "_device").value;
+      const now = dev["default_" + kind];
+      const text = pinned ? `${pinned}（指定）` : now ? `${now}（跟随 Windows）` : "没有：在 Windows 声音设置里接入或启用一个";
+      grid.append(el("span", { class: "k" }, label), el("span", {}, text));
     }
   }
 
@@ -625,7 +650,7 @@
       setDirty(true);
       syncPresets();
       syncRanges();
-      updateDeviceHints();
+      renderDeviceNow();
     };
     input.addEventListener("input", changed);
     input.addEventListener("change", changed);
@@ -661,6 +686,7 @@
   $("#btn-refresh-devices").addEventListener("click", async () => {
     if (await run("refresh_devices", {}, "设备列表已刷新")) await refresh();
   });
+  $("#btn-sound-settings").addEventListener("click", () => run("open_sound_settings"));
   $("#btn-sapi-voices").addEventListener("click", () => run("sapi_voices"));
   $("#btn-tts-try").addEventListener("click", () => {
     if (settingsDirty) toast("试听用的是已保存的设置；先点“保存设置”再试听新改动", "warn");
@@ -1946,8 +1972,9 @@
     const pct = Math.max(0, Math.min(100, ((r.level_db + 60) / 60) * 100));
     const fill = el("div");
     fill.style.width = pct + "%";
-    const verdict = r.level_db < -50 ? "几乎没有声音：检查麦克风有没有选对、是否被静音" : r.level_db < -38 ? "声音偏小：靠近一点或调高麦克风音量" : "音量正常";
+    const verdict = r.level_db < -50 ? "几乎没有声音：看看麦克风是否被静音，或在 Windows 声音设置里换默认麦克风" : r.level_db < -38 ? "声音偏小：靠近一点或调高麦克风音量" : "音量正常";
     box.append(
+      ...(r.device ? [el("div", { class: "muted" }, "录音设备：" + r.device)] : []),
       el("div", {}, "平均音量 ", el("b", {}, r.level_db + " dB"), "，", verdict),
       el("div", { class: "level-meter" }, fill),
       el("div", {}, r.text == null ? "（没有本地识别模型，没做识别）" : r.text ? ["识别结果：", el("b", {}, r.text)] : "没识别出文字"),
@@ -2049,7 +2076,10 @@
   function onTaskDone(name, r, quiet) {
     switch (name) {
       case "tts_test":
-        $("#tts-result").textContent = r ? `${r.engine}：合成 ${r.synth_s} 秒，音频 ${r.audio_s} 秒` : "";
+        $("#tts-result").textContent = r ? `${r.engine}：合成 ${r.synth_s} 秒，音频 ${r.audio_s} 秒` + (r.device ? `，播放设备：${r.device}` : "") : "";
+        break;
+      case "install_deps":
+        if (!quiet) toast(S.engine.state === "running" ? "组件已装好，重启导师后生效" : "组件已装好", "ok");
         break;
       case "mic_test":
         renderMic(r);
@@ -2202,19 +2232,23 @@
         if (ev.activity) activity = ev.activity;
         renderTiles();
         break;
-      case "listening":
-        activity = "listening";
-        renderTiles();
-        break;
+      case "listening": // the talk key went down
+      case "hearing": // ... and a voice is coming in
       case "recognizing":
-        activity = "recognizing";
+        activity = ev.type;
         renderTiles();
         break;
       case "idle":
         activity = "idle";
         renderTiles();
         if (ev.reason === "too_short") toast("按键时间太短，没有录到话", "warn");
+        else if (ev.reason === "no_voice") toast("没听到声音：看看麦克风是否被静音，或在 Windows 声音设置里换默认麦克风", "warn");
         else if (ev.reason === "nothing_heard") toast("没听清，请再说一次", "warn");
+        break;
+      case "devices": // the mentor followed Windows to another microphone or speaker
+        S.engine.ready = { ...(S.engine.ready || {}), devices: ev, mic: !!ev.input, speaker: !!ev.output };
+        renderReady();
+        toast(`已跟随 Windows 换设备：麦克风 ${ev.input || "不可用"}，扬声器 ${ev.output || "不可用"}`, "ok");
         break;
       case "question":
         activity = "answering";
@@ -2291,18 +2325,16 @@
     }
   }
 
-  let everOpen = false;
   function connect() {
     const es = new EventSource("/api/events?token=" + encodeURIComponent(TOKEN));
     es.onopen = () => {
       setConn(true);
-      if (everOpen) {
-        // We may have missed events while disconnected: start over from the server's state.
-        transcriptShown = false;
-        logsShown = false;
-        refresh();
-      }
-      everOpen = true;
+      // Start over from the server's state. Events sent before the stream
+      // opened (between the first load and now, or while disconnected) are
+      // in it; otherwise the page could, say, miss the mentor becoming ready.
+      transcriptShown = false;
+      logsShown = false;
+      refresh();
     };
     es.onerror = () => setConn(false);
     es.onmessage = (m) => {

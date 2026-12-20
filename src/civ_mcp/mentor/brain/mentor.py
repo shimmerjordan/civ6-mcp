@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sys
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -36,6 +37,8 @@ log = logging.getLogger(__name__)
 
 TURN_BRIEFING_DELAY_S = 4.0  # the mod refreshes its queries right after a turn begins
 WINDOW_CHECK_S = 5.0
+DEVICE_CHECK_S = 2.0  # how often Windows' default microphone and speaker are checked
+VOICE_POLL_S = 0.03  # while the key is held: how often to look whether a voice started
 
 
 class Conversation:
@@ -68,6 +71,9 @@ class MentorParts:
     briefing: Any = None  # turn reminders; None = use the fast router
     player: Any = None
     mic: Any = None
+    devices: Any = (
+        None  # app.AudioDevices: opens mic and player, follows Windows' defaults
+    )
     notes: list[str] = field(
         default_factory=list
     )  # what could not be set up, for the console
@@ -111,13 +117,17 @@ class Mentor:
         self.window_fn = window_fn
         self.console = console or (lambda text: None)
         # Structured events for the control panel: question, answer_partial, answer_done,
-        # answer_cancelled, say, error, listening, idle.
+        # answer_cancelled, say, error, listening (key down), hearing (a voice started),
+        # recognizing, idle, devices.
         self._on_event = on_event
         self.conversation = Conversation()
         self.window_mode = "unknown"
         self._loop: asyncio.AbstractEventLoop | None = None
         self._answer_task: asyncio.Task | None = None
         self._recording: tr.UtteranceTrace | None = None
+        self._recording_mic: Any = (
+            None  # the microphone that records, even if it is replaced
+        )
         self._live = False
         self._briefed_turns: set[int] = set()
         self._proactive: dict[int, int] = {}
@@ -136,28 +146,64 @@ class Mentor:
     # ------------------------------------------------------------------
 
     def ptt_down(self) -> None:
+        """Key down: record. The caption says "请说话" until a voice is heard (:meth:`_watch_voice`)."""
+        if self._recording is not None:  # the panel's button and the key both held
+            return
         self.interrupt()
-        if self.parts.mic is None:
+        mic = self.parts.mic
+        if mic is None:
+            devices = self.parts.devices
+            reason = devices.errors.get("input", "") if devices is not None else ""
+            self.hud.show("error", "没有可用的麦克风")
+            self.emit(
+                "error",
+                text="没有可用的麦克风" + (f"：{reason}" if reason else ""),
+            )
             return
         trace = tr.UtteranceTrace("question")
         trace.mark(tr.KEY_DOWN)
-        self.parts.mic.begin_segment()
+        mic.begin_segment()
         self._recording = trace
-        self.hud.show("listening", "正在听……")
+        self._recording_mic = mic
+        self.hud.show("listening", "请说话……")
         self.emit("listening")
+        self._spawn(self._watch_voice(mic, trace))
+
+    async def _watch_voice(self, mic: Any, trace: tr.UtteranceTrace) -> None:
+        """While the key is held: switch to "hearing" once the microphone picks up a voice."""
+        while self._recording is trace:
+            if getattr(mic, "voiced", False):
+                self.hud.show("hearing", "正在听你说……")
+                self.emit("hearing")
+                return
+            await asyncio.sleep(VOICE_POLL_S)
 
     def ptt_up(self) -> None:
         trace, self._recording = self._recording, None
-        if trace is None or self.parts.mic is None:
+        mic, self._recording_mic = self._recording_mic, None
+        if trace is None or mic is None:
             return
-        pcm = self.parts.mic.end_segment()
+        pcm = mic.end_segment()
         trace.mark(tr.KEY_UP)
         if duration_ms(pcm, MIC_RATE) < self.cfg.audio.min_utterance_ms:
             self.hud.show("idle", "")
             self.emit("idle", reason="too_short")
             return
-        self.emit("recognizing", seconds=round(duration_ms(pcm, MIC_RATE) / 1000, 1))
-        self._answer_task = self._spawn(self.handle_utterance(pcm, trace))
+        if getattr(mic, "silent", False):
+            # Nothing but silence: a muted or wrong microphone. Recognising it
+            # would only cost time (cloud recognisers even invent words).
+            self.hud.show("idle", "（没听到声音）")
+            self.emit("idle", reason="no_voice")
+            return
+        voiced = bool(getattr(mic, "voiced", True))
+        self.emit(
+            "recognizing",
+            seconds=round(duration_ms(pcm, MIC_RATE) / 1000, 1),
+            voiced=voiced,
+        )
+        self._answer_task = self._spawn(
+            self.handle_utterance(pcm, trace, voiced=voiced)
+        )
 
     def ask(self, text: str, *, speak: bool = True) -> None:
         """A typed question (from the control panel); replaces any answer in progress."""
@@ -189,7 +235,10 @@ class Mentor:
     # Answering
     # ------------------------------------------------------------------
 
-    async def handle_utterance(self, pcm: bytes, trace: tr.UtteranceTrace) -> None:
+    async def handle_utterance(
+        self, pcm: bytes, trace: tr.UtteranceTrace, *, voiced: bool = True
+    ) -> None:
+        """Recognise a recording and answer it. ``voiced``: the level detector heard a voice."""
         if self.parts.stt is None:
             self.hud.show("error", "没有可用的语音识别（运行 civ-mentor doctor 查看）")
             self.emit("error", text="没有可用的语音识别（在“组件”页下载本地识别模型）")
@@ -208,8 +257,8 @@ class Mentor:
             self.parts.stt, "name", ""
         )
         if not text:
-            self.hud.show("idle", "（没听清）")
-            self.emit("idle", reason="nothing_heard")
+            self.hud.show("idle", "（没听清）" if voiced else "（没听到声音）")
+            self.emit("idle", reason="nothing_heard" if voiced else "no_voice")
             return
         await self.answer(text, trace, source="voice")
 
@@ -455,9 +504,16 @@ class Mentor:
         return playing or answering or self._recording is not None
 
     def activity(self) -> str:
-        """listening | answering | speaking | idle, for the control panel."""
+        """listening | hearing | answering | speaking | idle, for the control panel.
+
+        listening: the talk key is down; hearing: and a voice has started.
+        """
         if self._recording is not None:
-            return "listening"
+            return (
+                "hearing"
+                if getattr(self._recording_mic, "voiced", False)
+                else "listening"
+            )
         if self._answer_task is not None and not self._answer_task.done():
             return "answering"
         if self.parts.player is not None and self.parts.player.busy:
@@ -593,6 +649,47 @@ class Mentor:
             except asyncio.TimeoutError:
                 pass
 
+    async def check_devices_once(self, pending: bool = False) -> bool:
+        """One look at Windows' default devices; reopens the streams when they changed.
+
+        A change while the key is held waits until it is released (pass the
+        returned value back in as ``pending``).
+        """
+        devices = self.parts.devices
+        if devices is None:
+            return False
+        if await asyncio.to_thread(devices.changed):
+            pending = True
+        if not pending or self._recording is not None:
+            return pending
+        mic, player, notes = await asyncio.to_thread(
+            devices.reopen, self.parts.mic, self.parts.player
+        )
+        self.parts.mic, self.parts.player = mic, player
+        info = devices.describe(mic, player)
+        self.emit("devices", **info, notes=notes)
+        self.console(
+            "已跟随 Windows 换声音设备："
+            f"麦克风 {info['input'] or '不可用'}，扬声器 {info['output'] or '不可用'}"
+        )
+        return False
+
+    async def device_loop(self) -> None:
+        """Follow Windows' default microphone and speaker while running."""
+        devices = self.parts.devices
+        if devices is None or not devices.follows_system:
+            return
+        pending = False
+        while not self._stopping.is_set():
+            try:
+                pending = await self.check_devices_once(pending)
+            except Exception:
+                log.warning("following Windows' sound devices failed", exc_info=True)
+            try:
+                await asyncio.wait_for(self._stopping.wait(), timeout=DEVICE_CHECK_S)
+            except asyncio.TimeoutError:
+                pass
+
     def stop(self) -> None:
         self._stopping.set()
 
@@ -608,7 +705,11 @@ class Mentor:
         self._loop = asyncio.get_running_loop()
         loop = self._loop
         poller = None
-        if self.parts.mic is not None:
+        # With sound devices the key is watched even when there is no microphone
+        # (yet): pressing it then says why nothing is recorded, and a microphone
+        # plugged in later (Windows' default changes) works without a restart.
+        uses_audio = self.parts.mic is not None or self.parts.devices is not None
+        if uses_audio and (key_down is not None or sys.platform == "win32"):
             poller = PushToTalkPoller(
                 hotkeys or self.cfg.hotkey.push_to_talk,
                 on_press=lambda: loop.call_soon_threadsafe(self.ptt_down),
@@ -626,6 +727,7 @@ class Mentor:
         loops = [
             asyncio.ensure_future(self.game_loop()),
             asyncio.ensure_future(self.window_loop()),
+            asyncio.ensure_future(self.device_loop()),
         ]
         self.hud.show("idle", "导师已就绪，按住说话键提问")
         try:

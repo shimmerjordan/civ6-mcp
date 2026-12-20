@@ -203,6 +203,7 @@ TASK_LABELS = {
     "install_mod": "安装 Mod",
     "export_mod": "生成安装包",
     "download_model": "下载识别模型",
+    "install_deps": "安装组件",
     "install_qoder": "安装 Qoder",
     "qoder_status": "检查 Qoder 登录",
     "qoder_models": "读取 Qoder 模型",
@@ -682,7 +683,7 @@ class Controller:
         self.checks: list[dict[str, Any]] = []
         self.checks_at = 0.0
         self.tasks: dict[str, dict[str, Any]] = {}
-        self.devices: dict[str, list[str]] = {"input": [], "output": []}
+        self.devices: dict[str, Any] = {"input": [], "output": []}
         self.qoder_model_list: list[str] = []
         self.sapi_voice_list: list[str] = []
         self.agy_model_list: list[tuple[str, str]] = []
@@ -862,6 +863,22 @@ class Controller:
             self._log("info", "导师已就绪")
         elif kind == "status":
             self.engine_status = {k: v for k, v in ev.items() if k != "type"}
+        elif kind == "devices":  # the engine followed Windows to other sound devices
+            info = {k: v for k, v in ev.items() if k not in ("type", "ts", "notes")}
+            self.engine_ready = {
+                **self.engine_ready,
+                "devices": info,
+                "mic": bool(info.get("input")),
+                "speaker": bool(info.get("output")),
+            }
+            self._log(
+                "info",
+                f"已跟随 Windows 换声音设备：麦克风 {info.get('input') or '不可用'}，"
+                f"扬声器 {info.get('output') or '不可用'}",
+            )
+            for note in ev.get("notes") or []:
+                self._log("warning", str(note), "engine")
+            threading.Thread(target=self._load_devices, daemon=True).start()
         elif kind in ("question", "answer_done", "answer_cancelled", "say", "error"):
             self.transcript.append(ev)
             if kind == "error":
@@ -1014,6 +1031,26 @@ class Controller:
         self._refresh_checks_soon()
         return {"path": str(target), "load_s": round(time.perf_counter() - t0, 1)}
 
+    def _task_install_deps(self, progress: Callable) -> dict[str, Any]:
+        """``uv sync`` the voice packages into this source folder's .venv."""
+        from civ_mcp.mentor import deps
+
+        still_missing = deps.install(progress)
+        self._load_devices()
+        self._refresh_checks_soon()
+        if still_missing:
+            raise RuntimeError("装完仍然缺少：" + "、".join(still_missing))
+        if self.engine_running:
+            self.settings_stamp = time.time()  # shows "restart the mentor" in the panel
+            self._log("info", "组件已装好；重启导师后生效")
+        else:
+            self._log("info", "组件已装好")
+        return {"installed": True}
+
+    def _open_sound_settings(self) -> dict[str, Any]:
+        winutil.open_sound_settings()
+        return {"opened": True}
+
     def _task_install_qoder(
         self, progress: Callable, proxy: str = ""
     ) -> dict[str, Any]:
@@ -1065,8 +1102,8 @@ class Controller:
         return models
 
     def _task_tts_test(self, progress: Callable, text: str = "") -> dict[str, Any]:
-        from civ_mcp.mentor import app
-        from civ_mcp.mentor.audio.devices import resolve_device
+        from civ_mcp.mentor import app, deps
+        from civ_mcp.mentor.audio import devices
         from civ_mcp.mentor.audio.player import AudioPlayer
 
         notes: list[str] = []
@@ -1078,20 +1115,29 @@ class Controller:
         t0 = time.perf_counter()
         pcm = asyncio.run(tts.synthesize(text))
         synth_s = time.perf_counter() - t0
-        player = AudioPlayer(
-            device=resolve_device(self.cfg.audio.output_device, "output"),
-            volume=self.cfg.tts.volume,
-        )
-        player.start()
         try:
-            progress("播放中……", None)
-            player.enqueue(pcm)
-            asyncio.run(player.wait_idle())
-            time.sleep(0.2)
-        finally:
-            player.close()
+            with devices.PORTAUDIO_LOCK:
+                devices.sync_portaudio()  # Windows' default may have changed since
+                device, note = devices.pick_device(
+                    self.cfg.audio.output_device, "output"
+                )
+                if note:
+                    self._log("warning", note)
+                name = devices.device_name(device, "output")
+                player = AudioPlayer(device=device, volume=self.cfg.tts.volume)
+                player.start()
+                try:
+                    progress(f"播放中（{name}）……" if name else "播放中……", None)
+                    player.enqueue(pcm)
+                    asyncio.run(player.wait_idle())
+                    time.sleep(0.2)
+                finally:
+                    player.close()
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(deps.explain(exc)) from exc
         return {
             "engine": tts.last_engine,
+            "device": name,
             "synth_s": round(synth_s, 2),
             "audio_s": round(len(pcm) / 48000, 1),
         }
@@ -1099,28 +1145,44 @@ class Controller:
     def _task_mic_test(
         self, progress: Callable, seconds: float = 3.0
     ) -> dict[str, Any]:
-        import numpy as np
-        import sounddevice as sd
+        from civ_mcp.mentor import deps
 
-        from civ_mcp.mentor.audio.devices import resolve_device
+        try:
+            import numpy as np
+            import sounddevice as sd
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(deps.explain(exc)) from exc
+
+        from civ_mcp.mentor.audio import devices
         from civ_mcp.mentor.audio.mic import SAMPLE_RATE
 
         seconds = max(1.0, min(8.0, float(seconds)))
-        device = resolve_device(self.cfg.audio.input_device, "input")
-        progress(f"正在录音 {seconds:.0f} 秒，请说一句话……", None)
-        data = sd.rec(
-            int(seconds * SAMPLE_RATE),
-            samplerate=SAMPLE_RATE,
-            channels=1,
-            dtype="int16",
-            device=device,
-        )
-        sd.wait()
+        with devices.PORTAUDIO_LOCK:
+            devices.sync_portaudio()  # Windows' default may have changed since
+            device, note = devices.pick_device(self.cfg.audio.input_device, "input")
+            if note:
+                self._log("warning", note)
+            name = devices.device_name(device, "input")
+            progress(
+                f"正在用“{name}”录音 {seconds:.0f} 秒，请说一句话……"
+                if name
+                else f"正在录音 {seconds:.0f} 秒，请说一句话……",
+                None,
+            )
+            data = sd.rec(
+                int(seconds * SAMPLE_RATE),
+                samplerate=SAMPLE_RATE,
+                channels=1,
+                dtype="int16",
+                device=device,
+            )
+            sd.wait()
         samples = data.reshape(-1).astype(np.float32)
         rms = float(np.sqrt(np.mean(samples**2))) if samples.size else 0.0
         peak = float(np.max(np.abs(samples))) if samples.size else 0.0
         level_db = 20 * np.log10(max(rms, 1.0) / 32768.0)
         result: dict[str, Any] = {
+            "device": name,
             "level_db": round(level_db, 1),
             "peak": int(peak),
             "text": None,
@@ -1132,7 +1194,7 @@ class Controller:
             num_threads=self.cfg.stt.num_threads,
             language=self.cfg.stt.language,
         )
-        if stt.available():
+        if stt.available() and deps.has_module("sherpa_onnx"):
             progress("识别中……", None)
             result["text"] = stt.transcribe_sync(data.tobytes(), SAMPLE_RATE)
         return result
@@ -1218,26 +1280,21 @@ class Controller:
         ).start()
 
     def _load_devices(self) -> None:
+        """The device lists for the settings page, and Windows' default devices now."""
+        from civ_mcp.mentor import deps
+        from civ_mcp.mentor.audio import devices as dev
+
         try:
-            import sounddevice as sd
-
-            from civ_mcp.mentor.audio.devices import list_devices
-            from civ_mcp.mentor.checks import is_virtual_audio
-
-            devices = list_devices()
+            with dev.PORTAUDIO_LOCK:
+                dev.sync_portaudio()  # PortAudio's list is from when it started
+                found = dev.list_devices()
+                defaults = {
+                    kind: dev.device_name(None, kind) for kind in ("input", "output")
+                }
             first_api = (
-                devices[0]["hostapi"] if devices else ""
+                found[0]["hostapi"] if found else ""
             )  # MME: the names resolve_device matches first
-            pick = [d for d in devices if d["hostapi"] == first_api] or devices
-            defaults = {}
-            for slot, kind in ((0, "input"), (1, "output")):
-                index = sd.default.device[slot]
-                defaults[kind] = (
-                    devices[index]["name"]
-                    if isinstance(index, int) and 0 <= index < len(devices)
-                    else ""
-                )
-            names = [d["name"] for d in pick]
+            pick = [d for d in found if d["hostapi"] == first_api] or found
             self.devices = {
                 "input": list(
                     dict.fromkeys(d["name"] for d in pick if d["inputs"] > 0)
@@ -1247,14 +1304,10 @@ class Controller:
                 ),
                 "default_input": defaults["input"],
                 "default_output": defaults["output"],
-                "virtual": [
-                    n
-                    for n in dict.fromkeys(names + list(defaults.values()))
-                    if n and is_virtual_audio(n)
-                ],
             }
         except Exception as exc:
-            self._log("warning", f"读取音频设备失败：{exc}")
+            self.devices = {"input": [], "output": [], "error": deps.explain(exc)}
+            self._log("warning", f"读取声音设备失败：{deps.explain(exc)}")
 
     # ------------------------------------------------------------------
     # Settings and secrets
@@ -1890,6 +1943,10 @@ class Controller:
                 "sapi_voices", self._task_sapi_voices
             ),
             "refresh_devices": lambda b: self._refresh_devices(),
+            "open_sound_settings": lambda b: self._open_sound_settings(),
+            "install_deps": lambda b: self.run_task(
+                "install_deps", self._task_install_deps
+            ),
             # the agy advisor
             "advisor_save": lambda b: self.advisor_save(
                 dict(b.get("values") or {}), sync=bool(b.get("sync"))

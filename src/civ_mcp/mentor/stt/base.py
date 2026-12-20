@@ -41,6 +41,7 @@ class FallbackSTT:
         self.engines = engines
         self.name = "+".join(e.name for e in engines)
         self.last_engine: str | None = None
+        self.warmup_errors: dict[str, BaseException] = {}
 
     async def transcribe(self, pcm16: bytes, sample_rate: int) -> str:
         errors: list[str] = []
@@ -55,8 +56,16 @@ class FallbackSTT:
         raise RuntimeError("All speech recognisers failed: " + "; ".join(errors))
 
     def warmup(self) -> None:
+        """Load every engine; failures are kept in ``warmup_errors``.
+
+        Raises the first error when no engine could be loaded at all.
+        """
+        self.warmup_errors = {}
         for engine in self.engines:
             try:
                 engine.warmup()
             except Exception as exc:
                 log.warning("STT warmup failed for %s: %s", engine.name, exc)
+                self.warmup_errors[engine.name] = exc
+        if len(self.warmup_errors) == len(self.engines):
+            raise next(iter(self.warmup_errors.values()))

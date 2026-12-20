@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import getpass
 import logging
 import os
@@ -141,7 +142,9 @@ FIX_HINTS = {
     "qoder_login": "运行 qoderclicn login（或控制面板“组件”页的登录按钮）",
     "download_model": "civ-mentor models sensevoice",
     "install_mod": "civ-mentor mod install",
-    "pick_audio": "在 mentor.toml 的 [audio] 里填设备名（civ-mentor devices 列出设备）",
+    "pick_audio": "在 mentor.toml 的 [audio] 里改设备名，或留空跟随 Windows 默认设备",
+    "sound_settings": "在 Windows 声音设置里选默认的麦克风和扬声器",
+    "install_deps": "uv sync --inexact --extra gui --extra mentor（或重新双击 CivMentor.bat）",
 }
 
 
@@ -167,7 +170,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_say(args: argparse.Namespace) -> int:
     from civ_mcp.mentor import app
-    from civ_mcp.mentor.audio.devices import resolve_device
+    from civ_mcp.mentor.audio.devices import pick_device
     from civ_mcp.mentor.audio.player import AudioPlayer
 
     cfg = load_config(Path(args.config) if args.config else None)
@@ -176,9 +179,10 @@ def cmd_say(args: argparse.Namespace) -> int:
     if tts is None:
         _print("没有可用的语音合成：" + "；".join(notes))
         return 1
-    player = AudioPlayer(
-        device=resolve_device(cfg.audio.output_device, "output"), volume=cfg.tts.volume
-    )
+    device, note = pick_device(cfg.audio.output_device, "output")
+    if note:
+        _print(note)
+    player = AudioPlayer(device=device, volume=cfg.tts.volume)
     player.start()
 
     async def go() -> None:
@@ -321,11 +325,21 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_engine(args: argparse.Namespace) -> int:
     from civ_mcp.mentor.engine import run_engine
 
-    return run_engine(
+    code = run_engine(
         Path(args.config) if args.config else None,
         verbose=args.verbose,
         audio=not args.no_audio,
     )
+    # The engine has closed everything it owns and told the panel "stopped".
+    # Skip interpreter teardown: threads of native code (audio callbacks, the
+    # speech model, the caption window's Tk) can crash it, and the panel would
+    # report a crash at exit as the mentor failing.
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError, ValueError):  # the panel closed the pipe
+                stream.flush()
+    os._exit(code)
 
 
 def cmd_gui(args: argparse.Namespace) -> int:
@@ -465,6 +479,15 @@ def cmd_selftest(args: argparse.Namespace) -> int:
             proc.kill()
             proc.wait(10)
 
+    def components() -> str:
+        """The panel's missing-package check (find_spec) must see the bundled packages."""
+        from civ_mcp.mentor import deps
+
+        missing = [package for _, package, _ in deps.missing_modules()]
+        if missing:
+            raise RuntimeError("not found by find_spec: " + ", ".join(missing))
+        return "all found"
+
     def sensevoice() -> str:
         from civ_mcp.mentor.stt.sensevoice import SenseVoiceSTT
 
@@ -493,6 +516,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     probe("pillow", lambda: __import__("PIL").__version__)
     probe("mss", lambda: __import__("mss").__name__)
     probe("tkinter", lambda: __import__("tkinter").TkVersion)
+    probe("components", components)
     probe(
         "pywin32",
         lambda: [

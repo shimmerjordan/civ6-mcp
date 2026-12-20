@@ -45,6 +45,7 @@ def build_stt(
         if not name:
             continue
         if name == "sensevoice":
+            from civ_mcp.mentor import deps
             from civ_mcp.mentor.stt.sensevoice import SenseVoiceSTT
 
             sv = SenseVoiceSTT(
@@ -52,7 +53,11 @@ def build_stt(
                 num_threads=cfg.stt.num_threads,
                 language=cfg.stt.language,
             )
-            if sv.available():
+            if not deps.has_module("sherpa_onnx"):
+                notes.append(
+                    f"本地语音识别缺少 Python 组件 sherpa-onnx（{deps.install_hint()}）"
+                )
+            elif sv.available():
                 engines.append(sv)
             else:
                 notes.append(
@@ -133,6 +138,124 @@ def build_routers(
     return routers
 
 
+class AudioDevices:
+    """Opens the microphone and speaker, and moves them when Windows' defaults change.
+
+    A device the settings leave empty is Windows' default, like any other
+    program uses. PortAudio only reads the defaults when it starts, so
+    :meth:`changed` asks Windows (Core Audio, a few ms) and :meth:`reopen`
+    closes both streams, restarts PortAudio and opens them again: on the new
+    default, or on the named device. The objects stay the same, so speech
+    being played and a recording carry on.
+    """
+
+    def __init__(
+        self,
+        cfg: MentorConfig,
+        *,
+        probe: Any = None,
+        restart: Any = None,
+    ):
+        from civ_mcp.mentor.audio import devices
+
+        self.cfg = cfg
+        self._probe = probe or devices.default_ids
+        self._restart = restart or devices.restart_portaudio
+        self._seen = self._probe()
+        self.names = {"input": "", "output": ""}
+        self.errors = {"input": "", "output": ""}
+
+    @property
+    def follows_system(self) -> bool:
+        """At least one device is Windows' default (else there is nothing to follow)."""
+        return not (self.cfg.audio.input_device and self.cfg.audio.output_device)
+
+    def changed(self) -> bool:
+        """Windows' default microphone or speaker is not the one seen last time."""
+        now = self._probe()
+        if now is None or now == self._seen:
+            return False
+        self._seen = now
+        return True
+
+    def open(self, mic: Any, player: Any) -> tuple[Any, Any, list[str]]:
+        """Open both streams (creating the objects when None).
+
+        Returns the (mic, player) that work, None for one that does not, and
+        notes about what went wrong.
+        """
+        from civ_mcp.mentor import deps
+        from civ_mcp.mentor.audio import devices
+        from civ_mcp.mentor.audio.mic import MicRecorder
+        from civ_mcp.mentor.audio.player import AudioPlayer
+
+        a = self.cfg.audio
+        notes: list[str] = []
+        try:
+            index, note = devices.pick_device(a.output_device, "output")
+            if note:
+                notes.append(note)
+            if player is None:
+                player = AudioPlayer(device=index, volume=self.cfg.tts.volume)
+            player.device = index
+            player.start()
+            self.errors["output"] = ""
+            self.names["output"] = devices.device_name(index, "output")
+        except Exception as exc:
+            self.errors["output"] = deps.explain(exc)
+            self.names["output"] = ""
+            notes.append(f"打不开扬声器：{self.errors['output']}")
+            if player is not None:
+                player.fail()
+            player = None
+        try:
+            index, note = devices.pick_device(a.input_device, "input")
+            if note:
+                notes.append(note)
+            if mic is None:
+                mic = MicRecorder(
+                    device=index,
+                    preroll_ms=a.preroll_ms,
+                    max_seconds=a.max_utterance_s,
+                )
+            mic.device = index
+            mic.start()
+            self.errors["input"] = ""
+            self.names["input"] = devices.device_name(index, "input")
+        except Exception as exc:
+            self.errors["input"] = deps.explain(exc)
+            self.names["input"] = ""
+            notes.append(f"打不开麦克风：{self.errors['input']}")
+            mic = None
+        return mic, player, notes
+
+    def reopen(self, mic: Any, player: Any) -> tuple[Any, Any, list[str]]:
+        """Close both streams, restart PortAudio, and open them again."""
+        for item in (mic, player):
+            if item is not None:
+                try:
+                    item.close()
+                except Exception:
+                    log.debug("closing an audio stream failed", exc_info=True)
+        try:
+            self._restart()
+        except Exception as exc:
+            log.warning("PortAudio restart failed: %s", exc)
+        return self.open(mic, player)
+
+    def describe(self, mic: Any, player: Any) -> dict[str, Any]:
+        """For the panel: the device names in use, and whether each follows Windows."""
+        a = self.cfg.audio
+        return {
+            "input": self.names["input"] if mic is not None else "",
+            "output": self.names["output"] if player is not None else "",
+            "input_error": self.errors["input"],
+            "output_error": self.errors["output"],
+            "input_follows": not a.input_device,
+            "output_follows": not a.output_device,
+        }
+
+
 def build_parts(cfg: MentorConfig, *, audio: bool = True) -> MentorParts:
     notes: list[str] = []
     clients: dict[str, Any] = {}
@@ -146,29 +269,9 @@ def build_parts(cfg: MentorConfig, *, audio: bool = True) -> MentorParts:
         notes=notes,
     )
     if audio:
-        from civ_mcp.mentor.audio.devices import resolve_device
-        from civ_mcp.mentor.audio.mic import MicRecorder
-        from civ_mcp.mentor.audio.player import AudioPlayer
-
-        try:
-            parts.player = AudioPlayer(
-                device=resolve_device(cfg.audio.output_device, "output"),
-                volume=cfg.tts.volume,
-            )
-            parts.player.start()
-        except Exception as exc:
-            notes.append(f"打不开扬声器：{exc}")
-            parts.player = None
-        try:
-            parts.mic = MicRecorder(
-                device=resolve_device(cfg.audio.input_device, "input"),
-                preroll_ms=cfg.audio.preroll_ms,
-                max_seconds=cfg.audio.max_utterance_s,
-            )
-            parts.mic.start()
-        except Exception as exc:
-            notes.append(f"打不开麦克风：{exc}")
-            parts.mic = None
+        parts.devices = AudioDevices(cfg)
+        parts.mic, parts.player, more = parts.devices.open(None, None)
+        notes.extend(more)
     return parts
 
 

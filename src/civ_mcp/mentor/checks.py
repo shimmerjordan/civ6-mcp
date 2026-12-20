@@ -29,6 +29,8 @@ FIX_QODER_LOGIN = "qoder_login"
 FIX_DOWNLOAD_MODEL = "download_model"
 FIX_INSTALL_MOD = "install_mod"
 FIX_PICK_AUDIO = "pick_audio"
+FIX_SOUND_SETTINGS = "sound_settings"
+FIX_INSTALL_DEPS = "install_deps"
 
 
 @dataclass
@@ -247,30 +249,101 @@ def model_checks(cfg: MentorConfig) -> list[Check]:
     return out
 
 
-VIRTUAL_AUDIO_HINTS = (
-    "todesk",
-    "virtual",
-    "vb-audio",
-    "cable output",
-    "cable input",
-    "sunlogin",
-    "向日葵",
-    "remote audio",
-    "远程音频",
-)
+def deps_check() -> Check | None:
+    """The Python packages of the voice mentor; None when all are there."""
+    from civ_mcp.mentor import deps
+
+    missing = deps.missing_modules()
+    if not missing:
+        return None
+    packages = "、".join(package for _, package, _ in missing)
+    uses = "、".join(dict.fromkeys(use for _, _, use in missing))
+    return Check(
+        "语音",
+        "deps",
+        "fail",
+        f"缺少 Python 组件：{packages}",
+        f"{uses}用不了；{deps.install_hint()}",
+        FIX_INSTALL_DEPS if deps.install_command() is not None else "",
+    )
 
 
-def is_virtual_audio(name: str) -> bool:
-    """Remote-desktop and virtual sound devices (ToDesk, VB-Cable, ...), which a gamer rarely means to use."""
-    lowered = name.lower()
-    return any(hint in lowered for hint in VIRTUAL_AUDIO_HINTS)
+def audio_checks(cfg: MentorConfig) -> list[Check]:
+    """The microphone and speaker the mentor will use: Windows' defaults unless the settings name one."""
+    from civ_mcp.mentor import deps
+    from civ_mcp.mentor.audio import devices
+
+    g = "语音"
+    out: list[Check] = []
+    try:
+        with devices.PORTAUDIO_LOCK:
+            devices.sync_portaudio()
+            for kind, wanted, label in (
+                ("input", cfg.audio.input_device, "麦克风"),
+                ("output", cfg.audio.output_device, "扬声器"),
+            ):
+                index, note = devices.pick_device(wanted, kind)
+                name = devices.device_name(index, kind)
+                if not name:
+                    out.append(
+                        Check(
+                            g,
+                            f"audio:{kind}",
+                            "fail",
+                            f"没有可用的{label}",
+                            f"在 Windows 声音设置里接入或启用一个{label}，导师会自动用上",
+                            FIX_SOUND_SETTINGS,
+                        )
+                    )
+                elif note:
+                    out.append(
+                        Check(
+                            g,
+                            f"audio:{kind}",
+                            "warn",
+                            f"{label}：{name}",
+                            note,
+                            FIX_PICK_AUDIO,
+                        )
+                    )
+                else:
+                    out.append(
+                        Check(
+                            g,
+                            f"audio:{kind}",
+                            "ok",
+                            f"{label}：{name}",
+                            "设置里指定的设备"
+                            if index is not None
+                            else "跟随 Windows 默认设备，在 Windows 里换了导师会跟着换",
+                        )
+                    )
+    except Exception as exc:
+        out.append(
+            Check(
+                g,
+                "audio",
+                "fail",
+                "读取声音设备出错",
+                deps.explain(exc)[:200],
+                FIX_INSTALL_DEPS
+                if isinstance(exc, ModuleNotFoundError)
+                and deps.install_command() is not None
+                else FIX_SOUND_SETTINGS,
+            )
+        )
+    return out
 
 
 def voice_checks(cfg: MentorConfig, *, online: bool = False) -> list[Check]:
+    from civ_mcp.mentor import deps
     from civ_mcp.mentor.stt.sensevoice import find_model_files
 
     out: list[Check] = []
     g = "语音"
+    missing_deps = deps_check()
+    if missing_deps is not None:
+        out.append(missing_deps)
     engines = [e for e in dict.fromkeys([cfg.stt.engine, cfg.stt.fallback]) if e]
     if "sensevoice" in engines:
         model = find_model_files(cfg.sensevoice_dir)
@@ -308,62 +381,8 @@ def voice_checks(cfg: MentorConfig, *, online: bool = False) -> list[Check]:
                 FIX_SET_KEY if status == "fail" else "",
             )
         )
-    try:
-        import sounddevice as sd
-
-        from civ_mcp.mentor.audio.devices import resolve_device
-
-        for kind, wanted, label in (
-            ("input", cfg.audio.input_device, "麦克风"),
-            ("output", cfg.audio.output_device, "扬声器"),
-        ):
-            index = resolve_device(wanted, kind)
-            if index is None:
-                default = sd.default.device[0 if kind == "input" else 1]
-                index = default if isinstance(default, int) and default >= 0 else None
-            if index is None:
-                out.append(
-                    Check(
-                        g,
-                        f"audio:{kind}",
-                        "fail",
-                        f"没有可用的{label}",
-                        "",
-                        FIX_PICK_AUDIO,
-                    )
-                )
-            else:
-                name = sd.query_devices(index)["name"]
-                if is_virtual_audio(name):
-                    hint = (
-                        "可能听不到导师说话"
-                        if kind == "output"
-                        else "可能录不到你的声音"
-                    )
-                    out.append(
-                        Check(
-                            g,
-                            f"audio:{kind}",
-                            "warn",
-                            f"{label}：{name}",
-                            f"这是远程桌面或虚拟声卡，{hint}；在设置里选实际使用的设备",
-                            FIX_PICK_AUDIO,
-                        )
-                    )
-                else:
-                    out.append(
-                        Check(
-                            g,
-                            f"audio:{kind}",
-                            "ok",
-                            f"{label}：{name}",
-                            "跟随系统默认设备" if not wanted else "",
-                        )
-                    )
-    except Exception as exc:
-        out.append(
-            Check(g, "audio", "fail", "音频设备出错", str(exc)[:200], FIX_PICK_AUDIO)
-        )
+    if deps.has_module("sounddevice"):  # else the components check says what to do
+        out.extend(audio_checks(cfg))
     from civ_mcp.mentor.audio.hotkey import describe_combo
 
     out.append(

@@ -70,6 +70,7 @@
       <div class="card" id="setup-card">
         <div class="card-head"><h2>准备工作</h2><span class="muted small" id="setup-summary">正在检查……</span></div>
         <ul class="setup-list" id="setup-list"></ul>
+        <div class="task-line hidden" data-task="install_deps"></div>
       </div>
 
       <div class="tiles">
@@ -92,8 +93,8 @@
         </div>
         <div class="chat" id="chat"></div>
         <div class="composer">
-          <button class="btn talk" id="btn-talk" title="按住这个按钮说话，松开后导师回答（游戏里用说话键）">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>按住说话
+          <button class="btn talk" id="btn-talk" title="按住这个按钮说话，松开后导师回答（游戏里用说话键）。按下后显示“请说话”，听到你的声音后变成“正在听”。">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg><span id="talk-label">按住说话</span>
           </button>
           <input type="text" id="ask-input" placeholder="打字提问，例如：我下一步该造什么？" maxlength="500" autocomplete="off">
           <label class="check small" title="勾选时导师会把回答读出来"><input type="checkbox" id="ask-speak" checked>朗读</label>
@@ -208,13 +209,21 @@
       </div>
 
       <div class="card" id="sec-devices">
-        <div class="card-head"><h2>设备</h2><button class="btn small" id="btn-refresh-devices" type="button">刷新设备列表</button></div>
-        <div class="form-grid">
-          <label>麦克风</label><select data-field="audio.input_device"></select>
-          <div class="field-hint warn hidden" id="input-hint"></div>
-          <label>扬声器 / 耳机</label><select data-field="audio.output_device"></select>
-          <div class="field-hint warn hidden" id="output-hint"></div>
+        <div class="card-head"><h2>设备</h2>
+          <div class="card-tools">
+            <button class="btn small" id="btn-sound-settings" type="button" title="在 Windows 里选默认的麦克风和扬声器">Windows 声音设置</button>
+            <button class="btn ghost small" id="btn-refresh-devices" type="button">刷新</button>
+          </div>
         </div>
+        <p class="muted">导师跟随 Windows 的默认麦克风和扬声器。在 Windows 里换了设备（比如插上耳机），导师几秒内自动跟着换，不用重启。</p>
+        <div class="ready-grid" id="device-now"></div>
+        <details class="adv" id="device-pin">
+          <summary>改用指定设备（一般不需要）</summary>
+          <div class="form-grid">
+            <label>麦克风</label><select data-field="audio.input_device"></select>
+            <label>扬声器 / 耳机</label><select data-field="audio.output_device"></select>
+          </div>
+        </details>
       </div>
 
       <div class="card" id="sec-coach">
@@ -470,6 +479,7 @@
         </div>
       </header>
       <div class="task-line hidden" data-task="checks"></div>
+      <div class="task-line hidden" data-task="install_deps"></div>
       <div class="card" id="checks-list"></div>
     </section>
 
@@ -479,7 +489,7 @@
       <div class="grid-2">
         <div class="card">
           <h2>试听语音</h2>
-          <p class="muted">用当前设置的声音读一句话，从你选的扬声器播放。</p>
+          <p class="muted">用当前设置的声音读一句话，从导师用的扬声器（Windows 默认设备）播放。</p>
           <div class="row-inline"><input id="tts-text" value="你好，我是你的文明6导师。按住说话键就能问我。"><button class="btn" id="btn-tts" data-task-btn="tts_test">播放</button></div>
           <div class="task-line hidden" data-task="tts_test"></div>
           <div class="result" id="tts-result"></div>

@@ -636,8 +636,8 @@ push_to_talk = ["ralt", "xbutton2"]  # 任一组合按住即说话；可写 "ctr
 mode = "push_to_talk"                # push_to_talk 按住说话；call 通话模式（后续阶段）
 
 [audio]
-input_device = ""      # 空 = 系统默认；也可填设备名的一部分
-output_device = ""
+input_device = ""      # 空 = 跟随 Windows 默认设备（在 Windows 里换了，导师几秒内跟着换）
+output_device = ""     # 也可填设备名的一部分来指定；找不到时改用 Windows 默认
 preroll_ms = 300       # 按键前预留的录音，防止吞掉第一个字
 mic_always_on = true   # 关掉后没有预留录音
 
