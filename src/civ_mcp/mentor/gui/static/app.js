@@ -474,6 +474,12 @@
       const line = liveBubble.querySelector(cls);
       if (line) line.textContent = "";
     }
+    // Ended without its final steps (interrupted, an error, a new question):
+    // a step still marked running would pulse on as if the mentor were busy.
+    for (const chip of liveBubble.querySelectorAll(".trail-step.run")) {
+      chip.classList.replace("run", "stop");
+      chip.textContent = chip.textContent.replace(/…$/, "");
+    }
     liveBubble = null;
   }
 
@@ -538,8 +544,12 @@
         bubble("say", SAY_TEXT[ev.kind] || "导师", ev.text || "");
         break;
       case "error":
-        if (liveBubble && !liveBubble.querySelector(".text").textContent) liveBubble.remove();
-        liveBubble = null;
+        if (liveBubble && !liveBubble.querySelector(".text").textContent) {
+          liveBubble.remove();
+          liveBubble = null;
+        } else {
+          finishLive();
+        }
         bubble("error", "", ev.text || "出错了");
         break;
       default:
