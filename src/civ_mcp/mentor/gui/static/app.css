@@ -210,6 +210,35 @@ input[type="checkbox"] { accent-color: var(--gold); width: 16px; height: 16px; m
 .bubble.say { align-self: flex-start; background: var(--gold-dim); border: 1px solid rgba(214, 178, 94, 0.35); border-bottom-left-radius: 4px; }
 .bubble.error { align-self: center; background: rgba(226, 96, 94, 0.1); border: 1px solid rgba(226, 96, 94, 0.35); color: #f2b8b6; font-size: 13px; max-width: 92%; }
 .bubble.pending .text::after { content: "▍"; color: var(--gold); animation: pulse 0.9s infinite; margin-left: 2px; }
+/* what the mentor is doing for this answer: one row of small steps, the model's latest thought under it */
+.trail { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--faint); margin: 1px 0 4px; white-space: normal; }
+.trail:empty { display: none; }
+.trail-step { display: inline-flex; align-items: center; gap: 4px; }
+.trail-step::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+.trail-step.done::before { background: var(--ok); }
+.trail-step.skip::before { background: var(--warn); }
+.trail-step.fail { color: #f2b8b6; }
+.trail-step.fail::before { background: var(--fail); }
+.trail-step.run { color: var(--gold-2); }
+.trail-step.run::before { background: var(--gold); animation: pulse 0.9s infinite; }
+.trail-step[title] { cursor: help; }
+.trail-gist { font-size: 12px; color: var(--muted); font-style: italic; margin: -2px 0 4px; white-space: normal; }
+.trail-gist:empty { display: none; }
+/* microphone test: live level and the threshold a voice must reach */
+.mic-box .row-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mic-status { color: var(--muted); font-size: 13px; }
+.mic-meter { position: relative; height: 12px; background: #0f151d; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-top: 10px; }
+.mic-meter .fill { height: 100%; width: 0; background: var(--faint); transition: width 0.09s linear, background 0.2s; }
+.mic-meter .fill.voiced { background: var(--ok); }
+.mic-meter .mark { position: absolute; top: -1px; bottom: -1px; width: 2px; background: var(--gold); opacity: 0.8; display: none; }
+.mic-scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); margin-top: 2px; }
+.mic-verdict { margin-top: 8px; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.mic-verdict.ok { background: rgba(77, 189, 134, 0.12); color: #a9e5c6; border: 1px solid rgba(77, 189, 134, 0.35); }
+.mic-verdict.warn { background: rgba(226, 162, 60, 0.1); color: #f0cf95; border: 1px solid rgba(226, 162, 60, 0.35); }
+.mic-verdict.fail { background: rgba(226, 96, 94, 0.1); color: #f2b8b6; border: 1px solid rgba(226, 96, 94, 0.35); }
+.mic-heard { margin-top: 6px; font-size: 13px; }
+.mic-heard q { color: var(--gold-2); }
+.mic-facts { margin-top: 4px; font-size: 12px; color: var(--faint); }
 .composer { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 4px; }
 .composer input[type="text"] { flex: 1; padding: 9px 12px; }
 .btn.talk { padding: 8px 14px; user-select: none; touch-action: none; }
@@ -253,8 +282,6 @@ input[type="checkbox"] { accent-color: var(--gold); width: 16px; height: 16px; m
 .kv { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 4px 12px; font-size: 13px; margin-top: 8px; }
 .kv .k { color: var(--muted); }
 .kv .v { word-break: break-all; }
-.level-meter { height: 10px; background: #0f151d; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); margin: 6px 0; max-width: 360px; }
-.level-meter > div { height: 100%; background: linear-gradient(90deg, var(--ok), var(--gold), var(--fail)); width: 0; }
 
 pre.briefing {
   background: #0f151d; border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 10px 0 0;

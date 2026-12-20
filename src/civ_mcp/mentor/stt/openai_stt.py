@@ -9,6 +9,8 @@ from civ_mcp.mentor.stt.base import pcm16_to_wav
 
 
 class OpenAISTT:
+    local = False  # uploads the recording
+
     def __init__(
         self,
         client: Any,

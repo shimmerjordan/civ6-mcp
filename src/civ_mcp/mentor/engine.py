@@ -3,9 +3,11 @@
 The panel starts this process and talks to it over pipes, one JSON object per
 line. stdout carries events (``hello``, ``ready``, ``status`` every second,
 ``listening`` when the talk key goes down, ``hearing`` once a voice comes in,
-``recognizing``, ``idle``, ``question``, ``answer_partial``, ``answer_done``,
-``say``, ``hud``, ``devices`` after following Windows to another sound
-device, ``log``, ``error``, ``stopped``); stdin carries commands::
+``recognizing`` when it comes up, ``idle``, ``question``, ``step`` (what the
+answer being prepared is doing), ``answer_partial``, ``answer_done``, ``say``,
+``hud``, ``devices`` after following Windows to another sound device,
+``mic_test`` / ``mic_level`` / ``mic_test_done`` during a microphone test,
+``log``, ``error``, ``stopped``); stdin carries commands::
 
     {"cmd": "ask", "text": "...", "speak": true}   a typed question
     {"cmd": "ptt", "down": true|false}             the panel's talk button
@@ -13,6 +15,7 @@ device, ``log``, ``error``, ``stopped``); stdin carries commands::
     {"cmd": "briefing"}                            turn reminder now
     {"cmd": "dump_briefing"}                       send the data the model sees
     {"cmd": "clear_history"}                       forget the conversation
+    {"cmd": "mic_test", "seconds": 4}              record and recognise locally
     {"cmd": "stop"}                                shut down
 
 When stdin closes (the panel went away) the engine shuts down, and every
@@ -209,6 +212,12 @@ def handle_command(mentor: Any, writer: EventWriter, cmd: dict[str, Any]) -> Non
         writer.emit("log", level="info", text="已清空对话记录")
     elif name == "say":
         mentor._spawn(mentor.say(str(cmd.get("text") or "")))
+    elif name == "mic_test":
+        try:
+            seconds = float(cmd.get("seconds", 4))
+        except (TypeError, ValueError):
+            seconds = 4.0
+        mentor.start_mic_test(seconds)
     elif name == "stop":
         mentor.stop()
     else:

@@ -110,7 +110,9 @@ class Section:
 class StoreEvent:
     """Something the mentor may react to."""
 
-    kind: str  # local_turn_begin | local_turn_end | game_turn | war | peace | focus | turn_clock | section
+    # local_turn_begin | local_turn_end | game_turn | war | peace | focus | turn_clock
+    # | section | analyze_request (the in-game panel's 请导师分析本回合)
+    kind: str
     data: dict[str, Any] = field(default_factory=dict)
     at: float = field(default_factory=time.time)
 
@@ -222,10 +224,11 @@ class GameStore:
             "game_turn": "game_turn",
             "war": "war",
             "peace": "peace",
+            "analyze_request": "analyze_request",
         }.get(ev.name)
         if kind is None:
             return []
-        return [StoreEvent(kind, dict(data))]
+        return [StoreEvent(kind, dict(data), at=ev.received_at)]
 
     # -- views ---------------------------------------------------------------
 

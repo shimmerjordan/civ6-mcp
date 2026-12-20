@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -17,6 +19,7 @@ from civ_mcp.mentor.game.observer_proto import (
     Heartbeat,
     LegacySnapshot,
     ObserverDecoder,
+    ObserverEvent,
     QueryResult,
     encode_frames,
     escape,
@@ -216,7 +219,8 @@ def test_install_replaces_only_our_own_folder(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _run_mod(catalog=om.CATALOG, ticks: int = 80):
+def _run_mod(catalog=om.CATALOG, ticks: int = 80, setup: str = ""):
+    """Load the generated mod into Lua 5.1 with the fake game; ``setup`` runs just before it."""
     pytest.importorskip("lupa")
     ruleset_stubs = pytest.importorskip("ruleset_stubs")
     from lupa import lua51
@@ -249,6 +253,8 @@ def _run_mod(catalog=om.CATALOG, ticks: int = 80):
         function fire(name, ...) for _, fn in ipairs(HANDLERS[name] or {}) do fn(...) end end
         """
     )
+    if setup:
+        lua.execute(setup)
     lua.execute(om.generate_lua(catalog))
     for _ in range(ticks):
         g.UPDATE(0.25)
@@ -323,6 +329,289 @@ def test_mod_reports_query_errors_without_breaking():
 
 
 # ---------------------------------------------------------------------------
+# The in-game 局势速览 panel
+# ---------------------------------------------------------------------------
+
+# The game's UI side of the panel: controls that record what is done to them,
+# the launch bar, notifications, a war with Egypt and enemy units near the
+# cities, one of them on a plot the player cannot see.
+_PANEL_ENV = r"""
+local function control(name)
+    local c = {name = name, texts = {}, callbacks = {}}
+    function c:SetText(s) self.text = s; self.texts[#self.texts + 1] = s end
+    function c:SetHide(h) self.hidden = h end
+    function c:SetSizeX(w) self.width = w end
+    function c:RegisterCallback(kind, fn) self.callbacks[kind] = fn end
+    function c:CalculateInternalSize() self.sized = (self.sized or 0) + 1 end
+    return c
+end
+Controls = setmetatable({}, {__index = function(t, k)
+    local c = control(k)
+    rawset(t, k, c)
+    return c
+end})
+Mouse = {eLClick = 1}
+KeyEvents = {KeyDown = 1, KeyUp = 2}
+Keys = {VK_ESCAPE = 27, VK_RETURN = 13}
+function click(c) c.callbacks[Mouse.eLClick]() end
+function key(messageType, k)
+    return {GetMessageType = function() return messageType end, GetKey = function() return k end}
+end
+
+-- The launch bar: six buttons of its own, 50 px each.
+STACK = control("ButtonStack")
+STACK.children = {"tech", "civics", "government", "religion", "great_people", "great_works"}
+function STACK:CalculateSize() self.calculated = true end
+function STACK:GetSizeX() return 50 * #self.children end
+BACKING = {
+    ["/InGame/LaunchBar/LaunchBacking"] = control("LaunchBacking"),
+    ["/InGame/LaunchBar/LaunchBackingTile"] = control("LaunchBackingTile"),
+    ["/InGame/LaunchBar/LaunchBarDropShadow"] = control("LaunchBarDropShadow"),
+}
+BUILT = {}
+function ContextPtr:LookUpControl(path)
+    if path == "/InGame/LaunchBar/ButtonStack" then return STACK end
+    return BACKING[path]
+end
+function ContextPtr:BuildInstanceForControl(name, instance, parent)
+    BUILT[#BUILT + 1] = name
+    parent.children[#parent.children + 1] = name
+    if name == "LaunchBarItem" then
+        instance.LaunchItemButton = control("LaunchItemButton")
+        LAUNCH = instance
+    else
+        instance.Pin = control("Pin")
+    end
+end
+function ContextPtr:SetInputHandler(fn, consume) INPUT = fn end
+LuaEvents = {LaunchBar_Resize = function(w) RESIZED = w end}
+
+-- Notifications: what blocks the end of the turn.
+EndTurnBlockingTypes = {NO_ENDTURN_BLOCKING = 0, ENDTURN_BLOCKING_PRODUCTION = 5,
+    ENDTURN_BLOCKING_GIVE_INFLUENCE_TOKEN = 9, ENDTURN_BLOCKING_GOVERNOR_APPOINTMENT = 11}
+local function notification(msg, blocking, dismissed)
+    return {GetMessage = function() return msg end, GetEndTurnBlocking = function() return blocking end,
+        IsDismissed = function() return dismissed end, GetTypeName = function() return "NOTIFICATION" end}
+end
+NOTIFICATIONS = {
+    [101] = notification("选择生产项目", 5, false),
+    [102] = notification("选择生产项目", 5, false),
+    [103] = notification("已经处理过的事", 5, true),
+    [104] = notification("伟人可以招募了", 0, false),
+    [105] = notification("派遣使者", 9, false),
+}
+NotificationManager = {
+    GetList = function(pid) return {101, 102, 103, 104, 105} end,
+    Find = function(pid, nid) return NOTIFICATIONS[nid] end,
+}
+
+-- At war with Egypt (1); barbarians are player 63.
+for id, p in pairs(Players) do rawset(p, "GetID", function() return id end) end
+local baseDiplomacy = Players[0].GetDiplomacy
+rawset(Players[0], "GetDiplomacy", function(self)
+    return setmetatable({IsAtWarWith = function(_, other) return other == 1 end}, {__index = baseDiplomacy(self)})
+end)
+Players[63] = {GetID = function() return 63 end, IsBarbarian = function() return true end,
+    IsAlive = function() return true end, IsMajor = function() return false end}
+PlayerManager = {GetAliveMajors = function() return {Players[0], Players[1], Players[3]} end}
+
+-- Units near Roma (10,10) and Ostia (14,10).
+local function unit(owner)
+    return setmetatable({GetOwner = function() return owner end, GetType = function() return 0 end}, {
+        __index = function(_, k)
+            if k:find("^Get") then return function() return 0 end end
+            return function() return false end
+        end})
+end
+UNITS_AT = {
+    ["9,8"] = {unit(63)},   -- barbarian, 2 tiles from Roma
+    ["16,12"] = {unit(1)},  -- Egypt (at war), 2 tiles from Ostia
+    ["11,10"] = {unit(3)},  -- Greece (at peace): no threat
+    ["8,10"] = {unit(63)},  -- barbarian on a plot the player cannot see
+}
+LOOKED = {}
+rawset(Map, "GetUnitsAt", function(x, y)
+    LOOKED[x .. "," .. y] = true
+    local list = UNITS_AT[x .. "," .. y]
+    if list == nil then return nil end
+    return {Units = function(self)
+        local i = 0
+        return function() i = i + 1; return list[i] end
+    end}
+end)
+rawset(PlayersVisibility[0], "IsVisible", function(_, x, y) return not (x == 8 and y == 10) end)
+"""
+
+
+def _panel():
+    """The mod after the game view has loaded and the first reads are done (20 s)."""
+    lua, g, printed = _run_mod(ticks=4, setup=_PANEL_ENV)
+    lua.eval("fire")("LoadGameViewStateDone")
+    for _ in range(76):
+        g.UPDATE(0.25)
+    return lua, g, printed
+
+
+def test_panel_button_joins_the_launch_bar_once():
+    lua, g, _ = _panel()
+    lua.eval("fire")("LoadGameViewStateDone")  # a second load event adds nothing
+    assert list(g.BUILT.values()) == ["LaunchBarItem", "LaunchBarPinInstance"]
+    width = 50 * 8  # the bar's six buttons, ours and its pin
+    assert g.STACK.calculated and g.RESIZED == width
+    backing = g.BACKING
+    assert backing["/InGame/LaunchBar/LaunchBacking"].width == width + 116
+    assert backing["/InGame/LaunchBar/LaunchBackingTile"].width == width - 20
+    assert backing["/InGame/LaunchBar/LaunchBarDropShadow"].width == width
+    assert g.Controls.DigestPanel.hidden is None  # starts hidden (XML), untouched
+    assert g.CALLS.REQUEST is None
+
+
+def test_panel_digest_shows_what_this_turn_needs():
+    lua, g, _ = _panel()
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    controls = g.Controls
+    assert controls.DigestPanel.hidden is False
+    assert controls.DigestTitle.text == "局势速览 · 第 42 回合 · Medieval Era"
+    lines = controls.DigestBody.text.split("[NEWLINE]")
+
+    def red(s):
+        return f"[COLOR_Civ6Red]{s}[ENDCOLOR]"
+
+    assert lines[0] == (
+        "[ICON_Science]25.5  [ICON_Culture]18.5  [ICON_Gold]500（+30）"
+        "  [ICON_Faith]12.5（+2.5）  [ICON_Favor]45"
+    )
+    assert lines[1] == "研究：Pottery（3 回合）    市政：Craftsmanship（6 回合）"
+    assert lines[2] == "时代分 12（黑暗线 10 · 黄金线 20）：离黄金时代还差 8 分"
+
+    def section(title):
+        start = lines.index(f"[COLOR:ResGoldLabelCS]【{title}】[ENDCOLOR]") + 1
+        end = lines.index("", start) if "" in lines[start:] else len(lines)
+        return lines[start:end]
+
+    # The game's own words for what blocks the end of the turn, each once;
+    # dismissed and non-blocking notifications are left out.
+    assert section("结束回合前要做") == [
+        "[ICON_Bullet]选择生产项目",
+        "[ICON_Bullet]派遣使者",
+    ]
+    # Envoys are already a blocker, so they are not repeated as a note.
+    assert section("值得注意") == [
+        "[ICON_Bullet]Roma住房满了，长人会变慢",
+        "[ICON_Bullet]Roma宜居度不够（1/2）",
+        "[ICON_Bullet]Roma忠诚度在下降（每回合 -3.5）",
+        "[ICON_Bullet]Ostia宜居度不够（1/2）",
+        "[ICON_Bullet]Ostia忠诚度在下降（每回合 -3.5）",
+        "[ICON_Bullet]有 1 个总督头衔还没用",
+    ]
+    assert section("城市 2 座")[0] == " · ".join(
+        [
+            "Roma [ICON_Citizen]7",
+            "[ICON_Production]Warrior 4 回合",
+            "[ICON_Food]5 回合后长人",
+            red("[ICON_Housing]7/6"),
+            red("[ICON_Amenities]1/2"),
+            red("忠诚 77.5（-3.5/回合）"),
+        ]
+    )
+    # Threats: only hostile units on plots the player can see.
+    assert section("军情") == [
+        red("交战中：Egypt"),
+        red("Roma附近：蛮族Warrior（2 格）"),
+        red("Ostia附近：EgyptWarrior（2 格）"),
+        "单位 1 个：Warrior×1",
+    ]
+    assert (
+        g.LOOKED["9,8"] and g.LOOKED["8,10"] is None
+    )  # never looked at the hidden plot
+    assert controls.DigestScroll.sized >= 1
+    assert g.CALLS.REQUEST is None
+
+
+def test_panel_closes_with_escape_and_leaves_other_keys_alone():
+    lua, g, _ = _panel()
+    escape_up = "INPUT(key(KeyEvents.KeyUp, Keys.VK_ESCAPE))"
+    assert lua.eval(escape_up) is False  # closed: Esc still opens the game menu
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    assert lua.eval("INPUT(key(KeyEvents.KeyUp, Keys.VK_RETURN))") is False
+    assert lua.eval("INPUT(key(KeyEvents.KeyDown, Keys.VK_ESCAPE))") is False
+    assert g.Controls.DigestPanel.hidden is False
+    assert lua.eval(escape_up) is True
+    assert g.Controls.DigestPanel.hidden is True
+    lua.execute("click(LAUNCH.LaunchItemButton)")  # the button toggles too
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    assert g.Controls.DigestPanel.hidden is True
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    lua.execute("click(Controls.DigestClose)")
+    assert g.Controls.DigestPanel.hidden is True
+
+
+def test_panel_asks_the_mentor_once_and_refreshes_the_data_for_it():
+    lua, g, printed = _panel()
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    before = len(printed)
+    lua.execute("click(Controls.DigestAsk)")
+    lua.execute("click(Controls.DigestAsk)")  # a second click right away is not sent
+    assert g.Controls.DigestStatus.text == "刚请过导师，稍等回答。"
+    for _ in range(40):  # ten seconds
+        g.UPDATE(0.25)
+    lua.execute("click(Controls.DigestAsk)")
+    assert g.Controls.DigestStatus.text.startswith("已请导师分析第 42 回合")
+    items = ObserverDecoder().feed_many(printed[before:])
+    asks = [i for i in items if isinstance(i, ObserverEvent)]
+    assert [(i.name, i.data) for i in asks] == [("analyze_request", {"turn": 42})] * 2
+    # The request makes the mod read everything again, so the mentor answers
+    # from this moment's data.
+    reasons = {i.name: i.reason for i in items if isinstance(i, QueryResult)}
+    assert {reasons[n] for n in ("overview", "notifications", "cities", "units")} == {
+        "analyze"
+    }
+    assert g.CALLS.REQUEST is None
+
+
+def test_open_panel_follows_game_events_without_redrawing_every_tick():
+    lua, g, _ = _panel()
+    fire = lua.eval("fire")
+    body = g.Controls.DigestBody
+    fire("CityProductionChanged", 0, 65536)  # closed: nothing to redraw
+    for _ in range(4):
+        g.UPDATE(0.25)
+    assert len(body.texts) == 0
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    assert len(body.texts) == 1
+    for _ in range(8):
+        g.UPDATE(0.25)
+    assert len(body.texts) == 1  # nothing changed
+    fire("UnitMoveComplete", 1, 7, 16, 12)
+    fire("TreasuryChanged", 0)
+    for _ in range(4):
+        g.UPDATE(0.25)
+    assert len(body.texts) == 2  # both events, one redraw
+    lua.execute("click(Controls.DigestRefresh)")
+    assert len(body.texts) == 3
+
+
+def test_panel_xml_has_every_control_the_lua_uses():
+    root = ET.fromstring(om.generate_xml().encode("utf-8"))
+    assert root.get("Name") == om.CONTEXT
+    ids = {e.get("ID") for e in root.iter() if e.get("ID")}
+    code = om.strip_lua_comments(om.generate_lua())
+    used = set(re.findall(r"Controls\.(\w+)", code))
+    assert used and used <= ids, used - ids
+    instances = {e.get("Name"): e for e in root.findall("Instance")}
+    assert set(re.findall(r'BuildInstanceForControl\("(\w+)"', code)) == set(instances)
+    button = instances["LaunchBarItem"].find("Button")
+    assert button.get("ID") == "LaunchItemButton"
+    panel = next(e for e in root.iter() if e.get("ID") == "DigestPanel")
+    assert panel.get("Hidden") == "1"
+
+
+def test_every_runtime_allowance_is_still_needed():
+    code = om.generate_lua()
+    assert [a for a in om.RUNTIME_ALLOW if a not in code] == []
+
+
+# ---------------------------------------------------------------------------
 # Store and briefing
 # ---------------------------------------------------------------------------
 
@@ -370,6 +659,17 @@ def test_store_events_status_and_focus():
         "第12回合" in status and "老王（希腊）" in status and "你已结束回合" in status
     )
     assert "罗马" in store.focus_line() and "UNIT_SETTLER" in store.focus_line()
+
+
+def test_store_passes_the_panels_analysis_request_on():
+    store = GameStore()
+    before = time.time()
+    payload = escape(json.dumps({"turn": 42}))
+    (ev,) = store.ingest_lua_lines(
+        [f"{PREFIX}{MARKER}2|1|ev|analyze_request|0|1/1|{payload}"]
+    )
+    assert ev.kind == "analyze_request" and ev.data == {"turn": 42}
+    assert before <= ev.at <= time.time()  # when it arrived: fresher data comes after
 
 
 def test_store_keeps_last_good_section_on_error():

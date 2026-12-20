@@ -76,6 +76,9 @@ class BriefingBuilder:
         self.external_refresh_s = external_refresh_s
         self._external: tuple[float, str] | None = None
         self._external_lock = asyncio.Lock()
+        # What the last build read: mod | legacy (old mod) | external (logs and
+        # saves) | none. Shown in the answer's steps.
+        self.last_source = "none"
 
     def has_live_data(self) -> bool:
         return bool(self.store.sections) or self.store.legacy is not None
@@ -118,7 +121,9 @@ class BriefingBuilder:
             head.append(focus)
         errors = {k: v for k, v in store.errors.items() if k not in store.sections}
         blocks: list[tuple[str, str]] = [("status", "\n".join(head))]
+        self.last_source = "none"
         if store.sections:
+            self.last_source = "mod"
             now = time.time()
             for name in PRIORITY:
                 blocks.append((name, store.section_block(name, now=now)))
@@ -132,6 +137,7 @@ class BriefingBuilder:
                     )
                 )
         elif store.legacy is not None:
+            self.last_source = "legacy"
             blocks.append(
                 (
                     "legacy",
@@ -142,6 +148,7 @@ class BriefingBuilder:
         elif include_external:
             ext = await self.external_briefing()
             if ext:
+                self.last_source = "external"
                 blocks.append(
                     (
                         "external",

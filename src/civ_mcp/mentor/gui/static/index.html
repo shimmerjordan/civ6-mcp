@@ -217,6 +217,15 @@
         </div>
         <p class="muted">导师跟随 Windows 的默认麦克风和扬声器。在 Windows 里换了设备（比如插上耳机），导师几秒内自动跟着换，不用重启。</p>
         <div class="ready-grid" id="device-now"></div>
+        <div class="mic-box" data-mic-box>
+          <h3>测试麦克风</h3>
+          <div class="row-inline">
+            <button class="btn" type="button" data-mic-start data-task-btn="mic_test">测试麦克风</button>
+            <span class="mic-status" data-mic-status>点按钮后说一句话，看导师能不能听清。录音只在本机处理，不保存。</span>
+          </div>
+          <div class="mic-meter"><div class="fill"></div><div class="mark" title="说话声要超过这条线"></div></div>
+          <div data-mic-result></div>
+        </div>
         <details class="adv" id="device-pin">
           <summary>改用指定设备（一般不需要）</summary>
           <div class="form-grid">
@@ -494,12 +503,15 @@
           <div class="task-line hidden" data-task="tts_test"></div>
           <div class="result" id="tts-result"></div>
         </div>
-        <div class="card">
+        <div class="card mic-box" data-mic-box>
           <h2>麦克风测试</h2>
-          <p class="muted">录 3 秒，看音量并试着识别。录音只在本机处理，不保存。</p>
-          <div class="actions"><button class="btn" id="btn-mic" data-task-btn="mic_test">开始录 3 秒</button></div>
-          <div class="task-line hidden" data-task="mic_test"></div>
-          <div class="result" id="mic-result"></div>
+          <p class="muted">说一句话，看音量、导师听不听得出是在说话，以及识别出的字。导师在运行时用它自己的麦克风和识别模型测，和按说话键时完全一样。录音只在本机处理，不保存。</p>
+          <div class="row-inline">
+            <button class="btn" type="button" data-mic-start data-task-btn="mic_test">开始测试</button>
+            <span class="mic-status" data-mic-status></span>
+          </div>
+          <div class="mic-meter"><div class="fill"></div><div class="mark" title="说话声要超过这条线"></div></div>
+          <div data-mic-result></div>
         </div>
         <div class="card">
           <h2>延迟测试</h2>

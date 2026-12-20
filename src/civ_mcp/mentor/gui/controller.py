@@ -692,6 +692,8 @@ class Controller:
         self._expected_fp = ""
         self._lock = threading.RLock()
         self._closing = False
+        # A microphone test the engine runs: the task waits here for mic_test_done.
+        self._mic_test_waiter: dict[str, Any] | None = None
 
     @property
     def config_file(self) -> Path:
@@ -883,6 +885,15 @@ class Controller:
             self.transcript.append(ev)
             if kind == "error":
                 self._log("error", str(ev.get("text", "")), "engine")
+        elif kind in ("mic_test", "mic_level"):  # the engine's microphone test
+            self.hub.publish(kind, **{k: v for k, v in ev.items() if k != "type"})
+            return
+        elif kind == "mic_test_done":
+            waiter = self._mic_test_waiter
+            if waiter is not None:
+                waiter["result"] = ev
+                waiter["done"].set()
+            return
         elif kind == "log":
             self._log(str(ev.get("level", "info")), str(ev.get("text", "")), "engine")
             return
@@ -895,6 +906,10 @@ class Controller:
         self._log("debug", line, "engine-stderr")
 
     def _on_engine_exit(self, code: int) -> None:
+        waiter = self._mic_test_waiter
+        if waiter is not None:
+            waiter["result"] = {"ok": False, "error": "导师已停止，测试中断"}
+            waiter["done"].set()
         if code not in (0, None) and not self.engine_fatal and not self._closing:
             tail = [
                 e["text"]
@@ -1143,49 +1158,105 @@ class Controller:
         }
 
     def _task_mic_test(
-        self, progress: Callable, seconds: float = 3.0
+        self, progress: Callable, seconds: float = 4.0
     ) -> dict[str, Any]:
+        """Say a sentence and see whether the mentor hears and understands it.
+
+        With the mentor running, its own microphone, voice detector and local
+        recogniser do the test (the talk key's own path); otherwise this
+        process records from the microphone the mentor would use. The level
+        goes out live as ``mic_level`` events. Only local recognisers are
+        used and nothing is saved: the recording never leaves this PC.
+        """
+        seconds = max(1.0, min(8.0, float(seconds)))
+        if self.engine_running and self.engine_state == "running":
+            return self._mic_test_in_engine(progress, seconds)
+        return self._mic_test_here(progress, seconds)
+
+    def _mic_test_in_engine(self, progress: Callable, seconds: float) -> dict[str, Any]:
+        waiter: dict[str, Any] = {"done": threading.Event(), "result": None}
+        self._mic_test_waiter = waiter
+        try:
+            self.engine_command({"cmd": "mic_test", "seconds": seconds})
+            progress("请说一句话……", None)
+            if not waiter["done"].wait(seconds + 60):
+                raise RuntimeError("导师没有回应这次测试")
+        finally:
+            self._mic_test_waiter = None
+        result = {
+            k: v for k, v in (waiter["result"] or {}).items() if k not in ("type", "ts")
+        }
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error") or "麦克风测试失败"))
+        return result
+
+    def _mic_test_here(self, progress: Callable, seconds: float) -> dict[str, Any]:
         from civ_mcp.mentor import deps
 
         try:
-            import numpy as np
-            import sounddevice as sd
+            import sounddevice  # noqa: F401
         except ModuleNotFoundError as exc:
             raise RuntimeError(deps.explain(exc)) from exc
 
         from civ_mcp.mentor.audio import devices
-        from civ_mcp.mentor.audio.mic import SAMPLE_RATE
+        from civ_mcp.mentor.audio.mic import (
+            SAMPLE_RATE,
+            MicRecorder,
+            db,
+            duration_ms,
+            mic_test_verdict,
+        )
 
-        seconds = max(1.0, min(8.0, float(seconds)))
         with devices.PORTAUDIO_LOCK:
             devices.sync_portaudio()  # Windows' default may have changed since
             device, note = devices.pick_device(self.cfg.audio.input_device, "input")
             if note:
                 self._log("warning", note)
             name = devices.device_name(device, "input")
-            progress(
-                f"正在用“{name}”录音 {seconds:.0f} 秒，请说一句话……"
-                if name
-                else f"正在录音 {seconds:.0f} 秒，请说一句话……",
-                None,
-            )
-            data = sd.rec(
-                int(seconds * SAMPLE_RATE),
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="int16",
-                device=device,
-            )
-            sd.wait()
-        samples = data.reshape(-1).astype(np.float32)
-        rms = float(np.sqrt(np.mean(samples**2))) if samples.size else 0.0
-        peak = float(np.max(np.abs(samples))) if samples.size else 0.0
-        level_db = 20 * np.log10(max(rms, 1.0) / 32768.0)
+            mic = MicRecorder(device=device)
+            try:
+                mic.start()
+                time.sleep(0.5)  # learn the background level before the test starts
+                noise, threshold = mic.noise_floor, mic.threshold
+                mic.begin_segment()
+                self.hub.publish(
+                    "mic_test",
+                    phase="recording",
+                    seconds=seconds,
+                    device=name,
+                    threshold_db=db(threshold),
+                    noise_db=db(noise),
+                )
+                progress(
+                    f"正在用“{name}”录音，请说一句话……"
+                    if name
+                    else "正在录音，请说一句话……",
+                    None,
+                )
+                end = time.monotonic() + seconds
+                while (left := end - time.monotonic()) > 0:
+                    self.hub.publish(
+                        "mic_level",
+                        db=db(mic.level),
+                        voiced=mic.voiced,
+                        left=round(left, 1),
+                    )
+                    time.sleep(min(0.1, left))
+                pcm = mic.end_segment()
+            finally:
+                mic.close()
         result: dict[str, Any] = {
+            "ok": True,
+            "source": "panel",
             "device": name,
-            "level_db": round(level_db, 1),
-            "peak": int(peak),
+            "seconds": round(duration_ms(pcm, SAMPLE_RATE) / 1000, 1),
+            "peak_db": db(mic.peak),
+            "noise_db": db(noise),
+            "threshold_db": db(threshold),
+            "voiced": mic.voiced,
+            "silent": mic.silent,
             "text": None,
+            "stt": "",
         }
         from civ_mcp.mentor.stt.sensevoice import SenseVoiceSTT
 
@@ -1194,9 +1265,16 @@ class Controller:
             num_threads=self.cfg.stt.num_threads,
             language=self.cfg.stt.language,
         )
-        if stt.available() and deps.has_module("sherpa_onnx"):
+        if not result["silent"] and stt.available() and deps.has_module("sherpa_onnx"):
             progress("识别中……", None)
-            result["text"] = stt.transcribe_sync(data.tobytes(), SAMPLE_RATE)
+            self.hub.publish("mic_test", phase="recognizing")
+            try:
+                result["text"] = stt.transcribe_sync(pcm, SAMPLE_RATE).strip()
+                result["stt"] = stt.name
+            except Exception as exc:  # the level test still stands
+                self._log("warning", f"麦克风测试：本地识别出错：{exc}")
+                result["stt_error"] = str(exc)[:200]
+        result.update(mic_test_verdict(result))
         return result
 
     def _task_bench(self, progress: Callable) -> dict[str, Any]:
@@ -1935,7 +2013,7 @@ class Controller:
                 "tts_test", self._task_tts_test, text=str(b.get("text", ""))[:300]
             ),
             "mic_test": lambda b: self.run_task(
-                "mic_test", self._task_mic_test, seconds=float(b.get("seconds", 3))
+                "mic_test", self._task_mic_test, seconds=float(b.get("seconds", 4))
             ),
             "bench": lambda b: self.run_task("bench", self._task_bench),
             "briefing_preview": lambda b: self._briefing_preview(),

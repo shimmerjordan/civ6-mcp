@@ -247,6 +247,149 @@ def test_router_without_backends_explains_why():
         asyncio.run(router.complete(router.request("s", [])))
 
 
+def test_router_reports_each_model_it_asks_and_why_it_moved_on():
+    bad = _FakeBackend("sf:deepseek-ai/DeepSeek-V3", fail_after=0, error="timed out")
+    good = _FakeBackend("qodercn:DeepSeek-Flash", ["好"])
+    router = RoleRouter("fast", _role(), [bad, good])
+    asked: list[tuple[str, str, str]] = []
+    req = router.request(
+        "s",
+        [ChatMessage("user", "q")],
+        on_attempt=lambda *args: asked.append(args),
+    )
+    assert asyncio.run(router.complete(req)) == "好"
+    assert asked == [
+        ("sf:deepseek-ai/DeepSeek-V3", "", ""),
+        ("qodercn:DeepSeek-Flash", "sf:deepseek-ai/DeepSeek-V3", "timed out"),
+    ]
+
+    def broken(*args):
+        raise RuntimeError("a display bug")
+
+    # A failing progress hook never costs the answer.
+    req2 = router.request("s", [ChatMessage("user", "q")], on_attempt=broken)
+    assert asyncio.run(router.complete(req2)) == "好"
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ["<think>先看地形。</think>\n\n先造侦察兵。"],
+        ["<thi", "nk>先看", "地形。</th", "ink>", "\n", "先造侦察兵。"],
+        ["  <think>", "先看地形。", "</think>先造", "侦察兵。"],
+    ],
+)
+def test_a_leading_think_block_is_reasoning_not_answer(chunks):
+    from civ_mcp.mentor.llm.base import ThinkSplitter
+
+    splitter = ThinkSplitter()
+    out = [piece for chunk in chunks for piece in splitter.feed(chunk)]
+    out += splitter.flush()
+    assert "".join(t for kind, t in out if kind == "think") == "先看地形。"
+    assert "".join(t for kind, t in out if kind == "text") == "先造侦察兵。"
+
+
+def test_text_that_merely_mentions_think_is_kept():
+    from civ_mcp.mentor.llm.base import ThinkSplitter
+
+    splitter = ThinkSplitter()
+    out = splitter.feed("用 <think> 标签") + splitter.flush()
+    assert out == [("text", "用 <think> 标签")]
+    assert ThinkSplitter().feed("<b>粗体</b>") == [("text", "<b>粗体</b>")]
+
+
+def test_chat_backend_keeps_reasoning_out_of_the_answer():
+    from types import SimpleNamespace
+
+    from civ_mcp.mentor.llm.openai_backend import OpenAIChatBackend
+
+    def chunk(content=None, **extra):
+        delta = SimpleNamespace(content=content, **extra)
+        return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+    streams = [
+        # DeepSeek / SiliconFlow: a separate reasoning_content field
+        [
+            chunk(reasoning_content="先看"),
+            chunk(reasoning_content="金币。"),
+            chunk("买开拓者。"),
+        ],
+        # OpenRouter: reasoning
+        [chunk(reasoning="先看金币。"), chunk("买开拓者。")],
+        # a server that leaves the reasoning in the text
+        [chunk("<think>先看"), chunk("金币。</think>"), chunk("\n买开拓者。")],
+    ]
+
+    class _Completions:
+        async def create(self, **params):
+            items = streams.pop(0)
+
+            async def gen():
+                for item in items:
+                    yield item
+
+            return gen()
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+    backend = OpenAIChatBackend(client, "deepseek-ai/DeepSeek-V3", name="sf")
+    for _ in range(3):
+        thoughts: list[str] = []
+        req = ChatRequest(
+            system="s",
+            messages=[ChatMessage("user", "q")],
+            on_reasoning=thoughts.append,
+        )
+
+        async def go(req=req):
+            return "".join([d async for d in backend.stream(req)])
+
+        assert asyncio.run(go()) == "买开拓者。"
+        assert "".join(thoughts) == "先看金币。"
+
+
+def test_step_trail_is_brief_and_throttles_the_reasoning_line():
+    from civ_mcp.mentor.brain.steps import GIST_MAX, StepTrail, latest_sentence
+
+    now = [0.0]
+    changes: list[str] = []
+    trail = StepTrail(lambda t: changes.append(t.line()), clock=lambda: now[0])
+    trail.set("stt", "识别语音")
+    assert trail.caption() == "思考中……\n识别语音…"
+    now[0] = 0.6
+    trail.set("stt", "识别 0.6 秒", "done")
+    trail.question = "下一步造什么？"
+    trail.set("context", "第 42 回合局势", "done")
+    trail.attempt("sf:deepseek-ai/DeepSeek-V3")
+    assert trail.line() == "识别 0.6 秒 · 第 42 回合局势 · 问 DeepSeek-V3…"
+    trail.reasoning("玩家问下一步造什么，我要先看")
+    assert trail.gist == ""  # no finished sentence yet
+    trail.reasoning("生产力。然后")
+    assert trail.gist == "玩家问下一步造什么，我要先看生产力"
+    trail.reasoning("比较两个选择。")
+    assert trail.gist == "玩家问下一步造什么，我要先看生产力"  # too soon to change
+    now[0] = 1.2
+    trail.reasoning("再想想。")
+    assert trail.gist == "再想想"
+    assert trail.caption().splitlines() == [
+        "你：下一步造什么？",
+        "识别 0.6 秒 · 第 42 回合局势 · 问 DeepSeek-V3…",
+        "“再想想”",
+    ]
+    now[0] = 3.1
+    trail.first_words()
+    assert trail.gist == "" and trail.answering
+    assert trail.to_list()[-1] == {
+        "id": "model",
+        "text": "DeepSeek-V3 2.5 秒",
+        "state": "done",
+    }
+    trail.reasoning("答完以后的思考不再显示。")
+    assert trail.gist == ""
+    long = latest_sentence("前文。" + "很" * 80 + "长。")
+    assert len(long) == GIST_MAX + 1 and long.endswith("…")
+    assert latest_sentence("**先** 看 `金币`。") == "先 看 金币"
+
+
 def test_openai_responses_backend_streams_text_from_sse():
     httpx2 = pytest.importorskip("httpx2")
     openai = pytest.importorskip("openai")  # the mentor extra; CI installs without it
@@ -358,6 +501,7 @@ FAKE_QODER = textwrap.dedent(
         elif msg.get("type") == "user":
             open(args[0] + ".prompt", "w", encoding="utf-8").write(msg["message"]["content"])
             send({"type": "control_request", "request_id": "t1", "request": {"subtype": "can_use_tool", "tool_name": "Bash"}})
+            send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "开局要先探路。"}}})
             for piece in ["先造", "侦察兵。"]:
                 send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": piece}}})
             send({"type": "assistant", "message": {"content": [{"type": "text", "text": "先造侦察兵。"}]}})
@@ -388,10 +532,12 @@ def test_qoder_cli_backend_speaks_stream_json(tmp_path):
     from civ_mcp.mentor.llm.cli_backend import BASE_SYSTEM
 
     backend, argv_log = _fake_qoder_backend(tmp_path)
+    thoughts: list[str] = []
     req = ChatRequest(
         system="导师：说中文",
         messages=[ChatMessage("user", "开局先造什么？")],
         timeout_s=30,
+        on_reasoning=thoughts.append,
     )
 
     async def go():
@@ -399,6 +545,7 @@ def test_qoder_cli_backend_speaks_stream_json(tmp_path):
 
     t0 = time.perf_counter()
     assert "".join(asyncio.run(go())) == "先造侦察兵。"
+    assert thoughts == ["开局要先探路。"]  # the model's reasoning is not answer text
     assert (
         time.perf_counter() - t0 < 15
     )  # the unanswered initialize request is not waited for
@@ -585,7 +732,7 @@ class _Player:
             await asyncio.sleep(0.001)
 
 
-def _mentor(router, tmp_path, strategist=None):
+def _mentor(router, tmp_path, strategist=None, **kwargs):
     cfg = mc.MentorConfig()
     cfg.data_dir = tmp_path
     store = GameStore(local_player=0)
@@ -604,6 +751,7 @@ def _mentor(router, tmp_path, strategist=None):
         store=store,
         briefing=briefing,
         trace_log=tr.TraceLog(tmp_path / "trace.jsonl"),
+        **kwargs,
     )
 
 
@@ -632,6 +780,68 @@ def test_answer_speaks_sentence_by_sentence_and_remembers(tmp_path):
         "developer",
         "user",
     ]  # history before fresh game data
+
+
+class _Caption:
+    def __init__(self):
+        self.shown: list[tuple[str, str]] = []
+
+    def show(self, state, text=""):
+        self.shown.append((state, text))
+
+    def suspend(self, hidden):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_answer_shows_brief_steps_and_the_models_latest_thought(tmp_path):
+    class _Thinker(_FakeBackend):
+        async def stream(self, req):
+            self.calls += 1
+            for piece in ["用户问开局，", "我先看看首都周围的地形。", "然后"]:
+                req.on_reasoning(piece)
+            for p in self.pieces:
+                yield p
+
+    bad = _FakeBackend("sf:deepseek-ai/DeepSeek-V3", fail_after=0, error="timed out")
+    router = RoleRouter(
+        "fast", _role(), [bad, _Thinker("qodercn:DeepSeek-Flash", ["先造侦察兵。"])]
+    )
+    events: list[tuple[str, dict]] = []
+    hud = _Caption()
+    m = _mentor(
+        router,
+        tmp_path,
+        hud=hud,
+        on_event=lambda kind, data: events.append((kind, data)),
+    )
+    assert asyncio.run(m.answer("开局先造什么？")) == "先造侦察兵。"
+
+    kinds = [kind for kind, _ in events]
+    assert kinds[0] == "question" and kinds[-1] == "answer_done"
+    steps = [data for kind, data in events if kind == "step"]
+    assert [s["steps"][-1]["text"] for s in steps[:4]] == [
+        "读局势",
+        "没有对局数据",
+        "问 DeepSeek-V3",
+        "改问 DeepSeek-Flash",
+    ]
+    assert steps[3]["steps"][-1]["detail"] == "DeepSeek-V3 没回应：timed out"
+    assert any(s["gist"] == "用户问开局，我先看看首都周围的地形" for s in steps)
+    final = dict(events)["answer_done"]["steps"]
+    assert [(s["id"], s["state"]) for s in final] == [
+        ("context", "skip"),
+        ("model", "done"),
+    ]
+    assert final[-1]["text"].startswith("DeepSeek-Flash ")
+    # The caption over the game: the question, one line of steps, the latest thought.
+    assert (
+        "thinking",
+        "你：开局先造什么？\n没有对局数据 · 改问 DeepSeek-Flash…\n“用户问开局，我先看看首都周围的地形”",
+    ) in hud.shown
+    assert hud.shown[-1] == ("answer", "先造侦察兵。")
 
 
 def test_deep_questions_go_to_the_strategist_with_an_acknowledgement(tmp_path):
@@ -695,6 +905,84 @@ def test_war_declaration_is_announced_immediately(tmp_path):
 
     asyncio.run(go())
     assert m.parts.tts.spoken == ["注意，老王（希腊）向你宣战了！"]
+
+
+def test_in_game_panel_request_is_answered_from_the_data_it_refreshed(
+    tmp_path, monkeypatch
+):
+    from civ_mcp.mentor.brain import mentor as mentor_mod
+    from civ_mcp.mentor.game.store import Section
+
+    monkeypatch.setattr(mentor_mod, "ANALYSIS_POLL_S", 0.01)
+    fast = _Router(["不该用快速模型。"])
+    deep = _Router(["先补宜居度，再造开拓者。"])
+    events: list[tuple[str, dict]] = []
+    m = _mentor(
+        fast,
+        tmp_path,
+        strategist=deep,
+        on_event=lambda kind, data: events.append((kind, data)),
+    )
+    store = m.store
+    store.heartbeat_at = time.time()  # the mod is running
+    asked_at = time.time()
+    for name in mentor_mod.ANALYSIS_SECTIONS:
+        store.sections[name] = Section(name, f"{name}：旧数据", 42, asked_at - 30)
+
+    async def go():
+        m._live = True
+        await m._on_events([StoreEvent("analyze_request", {"turn": 42}, at=asked_at)])
+        task = m._analysis
+        assert task is not None and m.activity() == "answering"
+        m.request_analysis(42, since=asked_at)  # a second click changes nothing
+        assert m._analysis is task
+        await asyncio.sleep(0.05)
+        assert not deep.requests  # waiting for the mod to read the game again
+        for name in mentor_mod.ANALYSIS_SECTIONS:
+            store.sections[name] = Section(name, f"{name}：新数据", 42, time.time())
+        await task
+
+    asyncio.run(go())
+    assert not fast.requests
+    (req,) = deep.requests
+    assert req.messages[-1].text == "分析一下第 42 回合的局势：这回合我该先做什么？"
+    assert "新数据" in req.messages[-2].text and "旧数据" not in req.messages[-2].text
+    question = next(data for kind, data in events if kind == "question")
+    assert question["source"] == "game"
+    assert m.parts.tts.spoken == ["好，我仔细想想。", "先补宜居度，再造开拓者。"]
+
+
+def test_in_game_panel_request_does_not_wait_for_ever(tmp_path, monkeypatch):
+    from civ_mcp.mentor.brain import mentor as mentor_mod
+
+    monkeypatch.setattr(mentor_mod, "ANALYSIS_WAIT_S", 0.05)
+    monkeypatch.setattr(mentor_mod, "ANALYSIS_POLL_S", 0.01)
+    router = _Router(["先看看城市。"])
+    m = _mentor(router, tmp_path)
+    m.store.heartbeat_at = time.time()  # the mod runs but sends nothing new
+
+    async def go():
+        m.request_analysis(None, since=time.time())
+        await m._analysis
+
+    started = time.monotonic()
+    asyncio.run(go())
+    assert time.monotonic() - started < 2
+    assert (
+        router.requests[-1].messages[-1].text
+        == "分析一下现在的局势：这回合我该先做什么？"
+    )
+
+
+def test_in_game_panel_request_is_ignored_while_the_player_talks(tmp_path):
+    m = _mentor(_Router(["好。"]), tmp_path)
+    m._recording = tr.UtteranceTrace("question")
+    m.request_analysis(42)
+    assert m._analysis is None
+    m._recording = None
+    m._mic_test = object()  # type: ignore[assignment]  # the microphone test runs
+    m.request_analysis(42)
+    assert m._analysis is None
 
 
 def test_old_log_events_do_not_trigger_coaching(tmp_path):

@@ -29,8 +29,11 @@ from civ_mcp.mentor.audio.mic import (
     SPEECH_BLOCKS,
     MicRecorder,
     SegmentBuffer,
+    db,
+    mic_test_verdict,
 )
 from civ_mcp.mentor.audio.player import AudioPlayer
+from civ_mcp.mentor.brain import mentor as mentor_mod
 from civ_mcp.mentor.brain.mentor import Mentor, MentorParts
 from civ_mcp.mentor.engine import EventWriter, warm_stt
 from civ_mcp.mentor.game.briefing import BriefingBuilder
@@ -155,12 +158,18 @@ def _mentor(tmp_path, *, mic=None, stt=None, devices=None):
     cfg = mc.MentorConfig()
     cfg.data_dir = tmp_path
     store = GameStore(local_player=0)
+    briefing = BriefingBuilder(store)
+
+    async def no_external():  # never this PC's real game logs and saves
+        return ""
+
+    briefing.external_briefing = no_external  # type: ignore[method-assign]
     events: list[tuple[str, dict]] = []
     m = Mentor(
         cfg,
         MentorParts(stt=stt, mic=mic, devices=devices),
         store=store,
-        briefing=BriefingBuilder(store),
+        briefing=briefing,
         hud=_Hud(),
         trace_log=tr.TraceLog(tmp_path / "trace.jsonl"),
         on_event=lambda kind, data: events.append((kind, data)),
@@ -187,12 +196,23 @@ def test_key_down_and_talking_are_two_states(tmp_path):
         await asyncio.sleep(0.1)
         assert m.activity() == "hearing"
         m.ptt_up()
+        # Released: thinking starts at once, before recognition has finished.
+        assert m.hud.shown[-1] == ("thinking", "思考中……\n识别语音…")
+        assert m.activity() == "answering"
         await m._answer_task
 
     asyncio.run(go())
-    assert [kind for kind, _ in events] == ["listening", "hearing", "recognizing"]
+    kinds = [kind for kind, _ in events]
+    assert kinds == ["listening", "hearing", "recognizing", "step", "step"]
     assert events[2][1]["voiced"] is True
-    assert [state for state, _ in m.hud.shown] == ["listening", "hearing"]
+    assert events[3][1]["steps"] == [{"id": "stt", "text": "识别语音", "state": "run"}]
+    (stt_done,) = events[4][1]["steps"]
+    assert stt_done["state"] == "done" and stt_done["text"].startswith("识别 ")
+    assert [state for state, _ in m.hud.shown][:3] == [
+        "listening",
+        "hearing",
+        "thinking",
+    ]
     assert m.hud.shown[0][1] == "请说话……" and m.hud.shown[1][1] == "正在听你说……"
     assert answered == ["下一步造什么"]
 
@@ -273,6 +293,165 @@ def test_talk_key_is_watched_even_without_a_microphone(tmp_path):
 
     asyncio.run(go())
     assert ("error", {"text": "没有可用的麦克风：没有接麦克风"}) in events
+
+
+# ---------------------------------------------------------------------------
+# Microphone test while the mentor runs (its own microphone and recogniser)
+# ---------------------------------------------------------------------------
+
+
+class _TestMic(_Mic):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.level = self.peak = 0.1  # -20 dBFS: someone talking
+        self.threshold, self.noise_floor = 0.02, 0.002
+        self.ended = 0
+
+    def end_segment(self):
+        self.ended += 1
+        return self.pcm
+
+
+class _LocalSTT(_STT):
+    name = "sensevoice"
+    local = True
+
+
+class _CloudSTT(_STT):
+    name = "openai"
+    local = False
+
+
+@pytest.fixture
+def quick_mic_test(monkeypatch):
+    monkeypatch.setattr(mentor_mod, "MIC_TEST_TICK_S", 0.01)
+
+
+def _run_mic_test(m, seconds=1.0):
+    async def go():
+        m.start_mic_test(seconds)
+        assert m.activity() == "mic_test"
+        await m._mic_test
+
+    asyncio.run(go())
+    assert m.activity() == "idle"
+
+
+def test_mic_test_hears_and_recognises_on_this_pc_only(tmp_path, quick_mic_test):
+    mic = _TestMic(voiced=True)
+    cloud, local = _CloudSTT("云端不该听到"), _LocalSTT(" 下一步造什么 ")
+    m, events = _mentor(tmp_path, mic=mic, stt=FallbackSTT([cloud, local]))
+    _run_mic_test(m)
+
+    assert cloud.calls == 0 and local.calls == 1  # the recording never leaves this PC
+    assert mic.segments == 1 and mic.ended == 1
+    kinds = [kind for kind, _ in events]
+    assert kinds[0] == "mic_test" and kinds[-2:] == ["mic_test", "mic_test_done"]
+    assert events[0][1] == {
+        "phase": "recording",
+        "seconds": 1.0,
+        "device": "",
+        "threshold_db": -34.0,
+        "noise_db": -54.0,
+    }
+    levels = [data for kind, data in events if kind == "mic_level"]
+    assert len(levels) >= 5 and levels[0]["db"] == -20.0 and levels[0]["voiced"] is True
+    assert levels[0]["left"] > levels[-1]["left"]
+    assert events[-2][1] == {"phase": "recognizing"}
+    done = events[-1][1]
+    assert done["ok"] is True and done["source"] == "engine"
+    assert (done["text"], done["stt"], done["status"]) == (
+        "下一步造什么",
+        "sensevoice",
+        "ok",
+    )
+    assert done["verdict"] == "麦克风正常，导师能听清你说的话。"
+    assert (done["peak_db"], done["voiced"], done["silent"]) == (-20.0, True, False)
+
+
+def test_mic_test_without_a_local_recogniser_only_measures(tmp_path, quick_mic_test):
+    cloud = _CloudSTT("云端不该听到")
+    m, events = _mentor(tmp_path, mic=_TestMic(voiced=True), stt=cloud)
+    _run_mic_test(m)
+    done = events[-1][1]
+    assert cloud.calls == 0 and done["text"] is None and done["status"] == "ok"
+    assert "没有本地识别模型" in done["verdict"]
+    assert ("mic_test", {"phase": "recognizing"}) not in events
+
+
+def test_silent_microphone_fails_the_test_without_recognition(tmp_path, quick_mic_test):
+    mic = _TestMic(silent=True)
+    mic.level = mic.peak = 0.0
+    local = _LocalSTT("谢谢观看")
+    m, events = _mentor(tmp_path, mic=mic, stt=local)
+    _run_mic_test(m)
+    done = events[-1][1]
+    assert local.calls == 0
+    assert (done["status"], done["silent"], done["text"]) == ("fail", True, None)
+    assert done["peak_db"] == -90.0 and done["verdict"].startswith("没录到声音")
+
+
+def test_talk_key_cancels_the_mic_test(tmp_path, quick_mic_test):
+    mic = _TestMic()
+    local = _LocalSTT("不该识别")
+    m, events = _mentor(tmp_path, mic=mic, stt=local)
+
+    async def go():
+        m.start_mic_test(4)
+        test = m._mic_test
+        await asyncio.sleep(0.05)
+        m.ptt_down()
+        assert m.activity() == "listening"
+        await asyncio.sleep(0.05)
+        assert test.cancelled()
+        m.start_mic_test(4)  # refused while the key is held
+        m.ptt_up()
+        await m._answer_task
+
+    asyncio.run(go())
+    assert local.calls == 1  # the question, not the test
+    assert mic.segments == 2 and mic.ended == 2  # the test's recording was dropped
+    done = [data for kind, data in events if kind == "mic_test_done"]
+    assert done == [
+        {"ok": False, "cancelled": True, "error": "按了说话键，测试已取消"},
+        {"ok": False, "error": "正在录音，稍后再试"},
+    ]
+    kinds = [kind for kind, _ in events]
+    assert kinds.index("mic_test_done") < kinds.index("listening")
+
+
+def test_mic_test_without_a_microphone_says_why(tmp_path):
+    no_mic = SimpleNamespace(errors={"input": "没有接麦克风", "output": ""})
+    m, events = _mentor(tmp_path, devices=no_mic)
+    m.start_mic_test()
+    assert events == [
+        ("mic_test_done", {"ok": False, "error": "没有可用的麦克风：没有接麦克风"})
+    ]
+    assert m.activity() == "idle"
+
+
+@pytest.mark.parametrize(
+    ("result", "status", "words"),
+    [
+        ({"silent": True, "voiced": False, "text": None}, "fail", "没录到声音"),
+        ({"silent": False, "voiced": False, "text": "嗯"}, "warn", "太小"),
+        ({"silent": False, "voiced": True, "text": None}, "ok", "没有本地识别模型"),
+        (
+            {"silent": False, "voiced": True, "text": None, "stt_error": "boom"},
+            "ok",
+            "本地识别出错",
+        ),
+        ({"silent": False, "voiced": True, "text": ""}, "warn", "没识别出字"),
+        ({"silent": False, "voiced": True, "text": "造开拓者"}, "ok", "能听清"),
+    ],
+)
+def test_mic_test_verdicts(result, status, words):
+    verdict = mic_test_verdict(result)
+    assert verdict["status"] == status and words in verdict["verdict"]
+
+
+def test_levels_are_in_dbfs():
+    assert (db(1.0), db(0.1), db(0.0), db(-1.0)) == (0.0, -20.0, -90.0, -90.0)
 
 
 # ---------------------------------------------------------------------------

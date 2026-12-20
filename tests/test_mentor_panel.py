@@ -5,6 +5,7 @@ None of them opens a window, a microphone, a speaker or the real config file.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import http.client
 import json
@@ -12,6 +13,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -699,6 +702,147 @@ def test_engine_process_pipes_events_and_delivers_them_before_exit():
     assert order == ["ready", "echo", "stopped", "exit:0"]
     assert "not json" in stderr and "bye" in stderr
     assert not engine.alive and engine.send({"cmd": "ask"}) is False
+
+
+def _published(q):
+    return [q.get_nowait() for _ in range(q.qsize())]
+
+
+def _running_engine(controller, monkeypatch, *events):
+    """Stand in for a running mentor whose replies to a command arrive from its pipe thread."""
+    controller.engine = SimpleNamespace(alive=True, proc=None)
+    controller.engine_state = "running"
+    sent: list[dict] = []
+
+    def engine_command(cmd):
+        sent.append(cmd)
+
+        def reply():
+            for ev in events:
+                if ev == "exit":
+                    controller._on_engine_exit(0)
+                else:
+                    controller._on_engine_event(ev)
+
+        threading.Thread(target=reply, daemon=True).start()
+        return {"sent": True}
+
+    monkeypatch.setattr(controller, "engine_command", engine_command)
+    return sent
+
+
+def test_mic_test_goes_to_the_running_mentor(controller, monkeypatch):
+    sent = _running_engine(
+        controller,
+        monkeypatch,
+        {"type": "mic_test", "phase": "recording", "seconds": 2.0},
+        {"type": "mic_level", "db": -20.0, "voiced": True, "left": 1.9},
+        {
+            "type": "mic_test_done",
+            "ts": 1.0,
+            "ok": True,
+            "status": "ok",
+            "text": "你好",
+        },
+    )
+    events = controller.hub.subscribe()
+    progress: list[str] = []
+    result = controller._task_mic_test(lambda text, frac: progress.append(text), 2)
+    assert sent == [{"cmd": "mic_test", "seconds": 2.0}]
+    assert result == {"ok": True, "status": "ok", "text": "你好"}
+    assert progress == ["请说一句话……"]
+    published = _published(events)
+    assert [m["type"] for m in published] == ["mic_test", "mic_level"]
+    assert published[1] == {
+        "type": "mic_level",
+        "db": -20.0,
+        "voiced": True,
+        "left": 1.9,
+    }
+    assert controller._mic_test_waiter is None and not controller.transcript
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        (
+            {"type": "mic_test_done", "ok": False, "error": "正在录音，稍后再试"},
+            "正在录音",
+        ),
+        ("exit", "导师已停止，测试中断"),
+    ],
+)
+def test_mic_test_in_the_mentor_reports_refusals(controller, monkeypatch, reply, error):
+    _running_engine(controller, monkeypatch, reply)
+    with pytest.raises(RuntimeError, match=error):
+        controller._task_mic_test(lambda text, frac: None, 2)
+    assert controller._mic_test_waiter is None
+
+
+class _SenseVoiceStub:
+    """SenseVoice that 'recognises' without a model; records what it was given."""
+
+    calls: ClassVar[list[int]] = []  # reset by the test that uses it
+
+    def __init__(self, model_dir, **kwargs):
+        self.name = "sensevoice"
+
+    def available(self):
+        return True
+
+    def transcribe_sync(self, pcm, rate):
+        self.calls.append(len(pcm))
+        return " 先造侦察兵 "
+
+
+def test_mic_test_without_the_mentor_records_here(controller, monkeypatch):
+    from civ_mcp.mentor import deps
+    from civ_mcp.mentor.audio import devices
+    from civ_mcp.mentor.audio import mic as mic_mod
+    from civ_mcp.mentor.stt import sensevoice
+
+    def block(amplitude, samples=320):
+        return array.array("h", [amplitude, -amplitude] * (samples // 2)).tobytes()
+
+    streams: list[threading.Event] = []
+
+    def start(self):  # a sound card: a quiet room, then someone talking
+        stop = threading.Event()
+        streams.append(stop)
+
+        def feed():  # 20 ms blocks: 0.6 s of room noise, then words with pauses
+            n = 0
+            while not stop.is_set():
+                self.buffer.push(block(60 if n < 30 or n % 20 >= 15 else 4000))
+                n += 1
+                time.sleep(0.02)
+
+        threading.Thread(target=feed, daemon=True).start()
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace())
+    monkeypatch.setattr(mic_mod.MicRecorder, "start", start)
+    monkeypatch.setattr(mic_mod.MicRecorder, "close", lambda self: streams[-1].set())
+    monkeypatch.setattr(devices, "sync_portaudio", lambda: None)
+    monkeypatch.setattr(devices, "pick_device", lambda wanted, kind: (3, ""))
+    monkeypatch.setattr(devices, "device_name", lambda index, kind: "耳机麦克风")
+    monkeypatch.setattr(sensevoice, "SenseVoiceSTT", _SenseVoiceStub)
+    monkeypatch.setattr(deps, "has_module", lambda name: True)
+    _SenseVoiceStub.calls = []
+    events = controller.hub.subscribe()
+    progress: list[str] = []
+
+    result = controller._task_mic_test(lambda text, frac: progress.append(text), 1)
+
+    assert streams and streams[-1].is_set()  # the microphone is closed again
+    assert result["source"] == "panel" and result["device"] == "耳机麦克风"
+    assert (result["voiced"], result["silent"], result["status"]) == (True, False, "ok")
+    assert result["text"] == "先造侦察兵" and result["stt"] == "sensevoice"
+    assert result["peak_db"] > result["threshold_db"] > result["noise_db"]
+    assert _SenseVoiceStub.calls and 0.8 <= result["seconds"] <= 2.5
+    assert progress == ["正在用“耳机麦克风”录音，请说一句话……", "识别中……"]
+    kinds = [m["type"] for m in _published(events)]
+    assert kinds[0] == "mic_test" and kinds[-1] == "mic_test"
+    assert kinds.count("mic_level") >= 5
 
 
 def test_controller_exit_without_fatal_explains_the_crash(controller):

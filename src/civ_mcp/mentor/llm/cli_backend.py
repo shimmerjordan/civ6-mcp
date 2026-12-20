@@ -39,7 +39,7 @@ import subprocess
 import sys
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,7 @@ from civ_mcp.mentor.llm.base import (
     ChatRequest,
     ImageInput,
     flatten_for_cli,
+    notify,
 )
 
 log = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ BASE_SYSTEM = (
 
 @dataclass
 class CliEvent:
-    kind: str  # text | full_text | done | error | control | ignore
+    kind: str  # text | thinking | full_text | done | error | control | ignore
     text: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -153,11 +154,11 @@ class QoderProtocol:
         if kind == "stream_event":
             event = obj.get("event") or {}
             delta = event.get("delta") or {}
-            if (
-                event.get("type") == "content_block_delta"
-                and delta.get("type") == "text_delta"
-            ):
-                return CliEvent("text", str(delta.get("text") or ""))
+            if event.get("type") == "content_block_delta":
+                if delta.get("type") == "text_delta":
+                    return CliEvent("text", str(delta.get("text") or ""))
+                if delta.get("type") == "thinking_delta":  # the model's reasoning
+                    return CliEvent("thinking", str(delta.get("thinking") or ""))
             return CliEvent("ignore")
         if kind == "assistant":
             message = obj.get("message") or {}
@@ -422,6 +423,7 @@ class CliSession:
         timeout_s: float,
         *,
         first_line_timeout_s: float | None = None,
+        on_thinking: Callable[[str], None] | None = None,
     ) -> AsyncIterator[str]:
         try:
             await self._write(self.protocol.user_message(prompt, images))
@@ -460,6 +462,8 @@ class CliSession:
             if event.kind == "text" and event.text:
                 got_delta = True
                 yield event.text
+            elif event.kind == "thinking" and event.text:
+                notify(on_thinking, event.text)
             elif event.kind == "full_text":
                 full_text += event.text
             elif event.kind == "done":
@@ -649,6 +653,7 @@ class StreamJsonCliBackend:
                         images,
                         req.timeout_s,
                         first_line_timeout_s=SPARE_FIRST_LINE_S,
+                        on_thinking=req.on_reasoning,
                     ):
                         produced = True
                         yield text
@@ -663,7 +668,9 @@ class StreamJsonCliBackend:
                     )
                 await session.close()
                 session = await self._start_session()
-            async for text in session.ask(prompt, images, req.timeout_s):
+            async for text in session.ask(
+                prompt, images, req.timeout_s, on_thinking=req.on_reasoning
+            ):
                 yield text
         finally:
             await session.close()

@@ -2,7 +2,7 @@
 <Mod id="c3a7e2d4-8f61-4b0e-9d25-71f4a6b8e903" version="2">
   <Properties>
     <Name>Civ6 MCP Observer v2 (Read-Only)</Name>
-    <Description>Read-only UI helper for civ-mentor. Prints what the local player can see (own empire, met civs, visible units) to Lua.log for a coach running on the same PC. No gameplay changes, no network messages, nothing stored in the save.</Description>
+    <Description>Read-only UI helper for civ-mentor. Adds a launch-bar button that opens a turn digest of what the local player can see, and prints the same player-visible data (own empire, met civs, visible units) to Lua.log for a coach running on the same PC. No gameplay changes, no network messages, nothing stored in the save.</Description>
     <Teaser>Read-only UI telemetry for civ-mentor (AffectsSavedGames=0)</Teaser>
     <Authors>civ6-mcp</Authors>
     <AffectsSavedGames>0</AffectsSavedGames>

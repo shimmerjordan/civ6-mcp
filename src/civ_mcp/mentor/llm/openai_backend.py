@@ -16,7 +16,13 @@ from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlparse
 
-from civ_mcp.mentor.llm.base import BackendError, ChatRequest, Usage
+from civ_mcp.mentor.llm.base import (
+    BackendError,
+    ChatRequest,
+    ThinkSplitter,
+    Usage,
+    notify,
+)
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +171,12 @@ class OpenAIResponsesBackend:
                     delta = getattr(event, "delta", "")
                     if delta:
                         yield delta
+                elif etype in (
+                    "response.reasoning_summary_text.delta",
+                    "response.reasoning_text.delta",
+                ):
+                    # Only sent when reasoning summaries are asked for (extra_body).
+                    notify(req.on_reasoning, getattr(event, "delta", "") or "")
                 elif etype == "response.completed":
                     self.last_usage = _usage_from(getattr(event, "response", None))
                 elif etype == "response.incomplete":
@@ -245,15 +257,34 @@ class OpenAIChatBackend:
         return params
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[str]:
+        # Thinking models send their reasoning as reasoning_content (DeepSeek,
+        # SiliconFlow, DashScope), as reasoning (OpenRouter, newer vLLM) or
+        # inside the text as a leading <think> block; none of it is answer text.
+        splitter = ThinkSplitter()
         try:
             chunks = await self.client.chat.completions.create(
                 **self.build_params(req), timeout=req.timeout_s
             )
             async for chunk in chunks:
                 for choice in getattr(chunk, "choices", None) or []:
-                    delta = getattr(getattr(choice, "delta", None), "content", None)
-                    if delta:
-                        yield delta
+                    delta = getattr(choice, "delta", None)
+                    for name in ("reasoning_content", "reasoning"):
+                        thought = getattr(delta, name, None)
+                        if isinstance(thought, str) and thought:
+                            notify(req.on_reasoning, thought)
+                            break
+                    content = getattr(delta, "content", None)
+                    if content:
+                        for kind, text in splitter.feed(content):
+                            if kind == "think":
+                                notify(req.on_reasoning, text)
+                            else:
+                                yield text
+            for kind, text in splitter.flush():
+                if kind == "think":
+                    notify(req.on_reasoning, text)
+                else:
+                    yield text
         except BackendError:
             raise
         except Exception as exc:

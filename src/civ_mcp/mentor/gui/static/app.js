@@ -94,12 +94,17 @@
   const keyLabel = (spec) => spec.split("+").map((p) => KEY_NAMES[p.trim().toLowerCase()] || p.trim().toUpperCase()).join(" + ");
   const hotkeysText = (list) => (list || []).map(keyLabel).join(" 或 ");
   const ENGINE_TEXT = { stopped: "已停止", starting: "启动中…", running: "运行中", stopping: "停止中…" };
-  // listening: the talk key is down, nobody talks yet; hearing: a voice is coming in.
+  // listening: the talk key is down, nobody talks yet; hearing: a voice is coming in;
+  // recognizing: the key came up, so the mentor is thinking (recognition is its first step).
   const ACTIVITY = {
-    listening: ["请说话…", "ready"], hearing: ["正在听你说…", "live"], recognizing: ["识别中…", "gold"],
-    answering: ["思考中…", "gold"], speaking: ["正在说…", "good"], idle: ["待命", ""],
+    listening: ["请说话…", "ready"], hearing: ["正在听你说…", "live"], recognizing: ["思考中…", "gold"],
+    answering: ["思考中…", "gold"], speaking: ["正在说…", "good"], mic_test: ["测试麦克风…", "ready"], idle: ["待命", ""],
   };
-  const ACTIVITY_SUB = { listening: "已按下说话键，开口说吧", hearing: "说完松开，导师就回答", idle: "按住说话键提问" };
+  const ACTIVITY_SUB = {
+    listening: "已按下说话键，开口说吧", hearing: "说完松开，导师就回答", recognizing: "识别你说的话",
+    mic_test: "在“设置 → 设备”里看结果", idle: "按住说话键提问",
+  };
+  let stepNow = ""; // the step the answer being prepared is on, under 思考中
   const SOURCE = {
     mod: ["观察 Mod", "good"], mod_stale: ["观察 Mod（暂停）", "warn"], netlog: ["联机日志", "gold"], none: ["暂无", ""],
   };
@@ -400,7 +405,8 @@
     const winSub = st.window === "exclusive" ? "字幕会隐藏；建议改成无边框" : st.window === "none" ? "游戏没在运行" : hudHidden ? "字幕已隐藏" : "";
     setTile("window", WINDOW[st.window] || st.window || "—", winSub, st.window === "exclusive" ? "warn" : "");
     const [actText, actTone] = ACTIVITY[activity] || ACTIVITY.idle;
-    setTile("activity", actText, ACTIVITY_SUB[activity] || "", actTone);
+    const thinking = activity === "recognizing" || activity === "answering";
+    setTile("activity", actText, (thinking && stepNow) || ACTIVITY_SUB[activity] || "", actTone);
     $("#status-line").textContent = st.line || "";
     renderActivity();
   }
@@ -461,15 +467,37 @@
     if (!liveBubble) return;
     liveBubble.classList.remove("pending");
     if (meta) liveBubble.querySelector(".meta").textContent = meta;
+    const gist = liveBubble.querySelector(".trail-gist");
+    if (gist) gist.textContent = "";
     liveBubble = null;
+  }
+
+  // The steps of an answer (recognition, game data, screenshot, model) as small
+  // chips above its text, and the model's latest thought while it thinks.
+  function setTrail(b, steps, gist) {
+    if (!b || !steps) return;
+    const stick = chatAtBottom();
+    let trail = b.querySelector(".trail");
+    if (!trail) {
+      trail = el("span", { class: "trail" });
+      b.insertBefore(trail, b.querySelector(".text"));
+      b.insertBefore(el("span", { class: "trail-gist" }), b.querySelector(".text"));
+    }
+    trail.replaceChildren(...steps.map((s) => el("span", { class: "trail-step " + (s.state || ""), title: s.detail || null }, s.text + (s.state === "run" ? "…" : ""))));
+    b.querySelector(".trail-gist").textContent = gist ? "“" + gist + "”" : "";
+    if (stick) $("#chat").scrollTop = $("#chat").scrollHeight;
   }
 
   function chatEvent(ev) {
     switch (ev.type) {
       case "question":
         finishLive();
-        bubble("you", "", ev.text, ev.source === "voice" ? "语音" : "打字");
+        bubble("you", "", ev.text, { voice: "语音", game: "游戏内面板" }[ev.source] || "打字");
         liveBubble = bubble("mentor pending", ROLE_TEXT[ev.role] || "导师", "");
+        setTrail(liveBubble, ev.steps, "");
+        break;
+      case "step":
+        setTrail(liveBubble, ev.steps, ev.gist);
         break;
       case "answer_partial":
         if (!liveBubble) liveBubble = bubble("mentor pending", "导师", "");
@@ -478,6 +506,7 @@
       case "answer_done":
         if (!liveBubble) liveBubble = bubble("mentor", ROLE_TEXT[ev.role] || "导师", "");
         setBubbleText(liveBubble, ev.text || "");
+        setTrail(liveBubble, ev.steps, "");
         finishLive([ev.backend, ev.seconds != null ? ev.seconds + " 秒" : ""].filter(Boolean).join(" · "));
         break;
       case "answer_cancelled":
@@ -498,7 +527,7 @@
   }
 
   function renderTranscript() {
-    $("#chat").replaceChildren(el("div", { class: "chat-empty", id: "chat-empty" }, "启动导师后，在游戏里按住说话键提问，或者在下面打字。导师的回答和每回合提醒都会显示在这里。"));
+    $("#chat").replaceChildren(el("div", { class: "chat-empty", id: "chat-empty" }, "启动导师后，在游戏里按住说话键提问，在下面打字，或在游戏内「局势速览」面板里点「请导师分析本回合」。导师的回答和每回合提醒都会显示在这里。"));
     liveBubble = null;
     for (const ev of S.transcript || []) chatEvent(ev);
   }
@@ -1954,10 +1983,7 @@
 
   // ---------------------------------------------------------------- tools page
   $("#btn-tts").addEventListener("click", () => run("tts_test", { text: $("#tts-text").value }));
-  $("#btn-mic").addEventListener("click", () => {
-    if (S.engine.state === "running") toast("导师正在运行，也在用麦克风；测试一般没问题，若出错先停止导师", "warn");
-    run("mic_test", { seconds: 3 });
-  });
+  for (const b of $$("[data-mic-start]")) b.addEventListener("click", startMicTest);
   $("#btn-bench").addEventListener("click", () => run("bench"));
   $("#btn-briefing-preview").addEventListener("click", () => run("briefing_preview"));
   $("#btn-shortcut").addEventListener("click", async () => {
@@ -1965,20 +1991,65 @@
     if (result) toast("已在桌面创建快捷方式：" + result.path, "ok");
   });
 
-  function renderMic(r) {
-    const box = $("#mic-result");
-    box.replaceChildren();
-    if (!r) return;
-    const pct = Math.max(0, Math.min(100, ((r.level_db + 60) / 60) * 100));
-    const fill = el("div");
-    fill.style.width = pct + "%";
-    const verdict = r.level_db < -50 ? "几乎没有声音：看看麦克风是否被静音，或在 Windows 声音设置里换默认麦克风" : r.level_db < -38 ? "声音偏小：靠近一点或调高麦克风音量" : "音量正常";
-    box.append(
-      ...(r.device ? [el("div", { class: "muted" }, "录音设备：" + r.device)] : []),
-      el("div", {}, "平均音量 ", el("b", {}, r.level_db + " dB"), "，", verdict),
-      el("div", { class: "level-meter" }, fill),
-      el("div", {}, r.text == null ? "（没有本地识别模型，没做识别）" : r.text ? ["识别结果：", el("b", {}, r.text)] : "没识别出文字"),
-    );
+  // Microphone test: the settings page (devices card) and the tools page show the
+  // same test. Levels arrive live as mic_level events (the mentor's own microphone
+  // and voice detector while it runs), the outcome as the task's result.
+  const MIC_FLOOR_DB = -60;
+  const micPct = (dbv) => Math.max(0, Math.min(100, ((dbv - MIC_FLOOR_DB) / -MIC_FLOOR_DB) * 100));
+  function micBoxes(fn) {
+    for (const box of $$("[data-mic-box]")) fn(box);
+  }
+  function micStatus(text) {
+    micBoxes((box) => ($("[data-mic-status]", box).textContent = text));
+  }
+  function micLevel(dbv, voiced) {
+    micBoxes((box) => {
+      const fill = $(".mic-meter .fill", box);
+      fill.style.width = micPct(dbv) + "%";
+      fill.classList.toggle("voiced", !!voiced);
+    });
+  }
+  function startMicTest() {
+    micBoxes((box) => $("[data-mic-result]", box).replaceChildren());
+    micLevel(MIC_FLOOR_DB, false);
+    micStatus(S.engine.state === "running" ? "用导师正在用的麦克风测试……" : "正在打开麦克风……");
+    run("mic_test", { seconds: 4 });
+  }
+  function micEvent(msg) {
+    if (msg.type === "mic_test" && msg.phase === "recording") {
+      micBoxes((box) => {
+        const mark = $(".mic-meter .mark", box);
+        mark.style.display = msg.threshold_db != null ? "block" : "none";
+        if (msg.threshold_db != null) mark.style.left = micPct(msg.threshold_db) + "%";
+      });
+      micStatus("请说一句话，比如“我现在该造什么”" + (msg.device ? `（${msg.device}）` : ""));
+    } else if (msg.type === "mic_test" && msg.phase === "recognizing") {
+      micStatus("识别中……");
+    } else if (msg.type === "mic_level") {
+      micLevel(msg.db, msg.voiced);
+      micStatus((msg.voiced ? "听到你在说话 · " : "请说一句话 · ") + "还剩 " + Math.ceil(msg.left) + " 秒");
+    }
+  }
+  function renderMic(r, error) {
+    micStatus(error ? "" : "测完了，可以再测一次。");
+    micBoxes((box) => {
+      const out = $("[data-mic-result]", box);
+      out.replaceChildren();
+      if (error) {
+        out.append(el("div", { class: "mic-verdict fail" }, error));
+        return;
+      }
+      if (!r) return;
+      micLevel(r.peak_db ?? MIC_FLOOR_DB, r.voiced);
+      out.append(el("div", { class: "mic-verdict " + (r.status || "ok") }, r.verdict || ""));
+      if (r.text) out.append(el("div", { class: "mic-heard" }, "识别出：", el("q", {}, r.text)));
+      const facts = [];
+      if (r.device) facts.push("设备：" + r.device);
+      if (r.peak_db != null) facts.push(`最大音量 ${r.peak_db} dB`);
+      if (r.noise_db != null && r.noise_db > -90) facts.push(`背景 ${r.noise_db} dB`);
+      facts.push(r.source === "engine" ? "由运行中的导师测试" : "导师未运行，由控制面板测试");
+      out.append(el("div", { class: "mic-facts" }, facts.join(" · ")));
+    });
   }
 
   function renderBench(r) {
@@ -2069,6 +2140,10 @@
       testResults[lastTestRow] = { error: message };
       paintRow(lastTestRow);
       return; // shown under the row
+    }
+    if (name === "mic_test") {
+      renderMic(null, message);
+      return; // shown in the test box
     }
     if (!quiet) toast((TASK_NAME[name] || name) + "失败：" + message, "error");
   }
@@ -2234,10 +2309,18 @@
         break;
       case "listening": // the talk key went down
       case "hearing": // ... and a voice is coming in
-      case "recognizing":
+      case "recognizing": // ... and came up: thinking starts now
         activity = ev.type;
+        stepNow = "";
         renderTiles();
         break;
+      case "step": {
+        const running = (ev.steps || []).filter((s) => s.state === "run").pop();
+        stepNow = running ? running.text + "…" : "";
+        chatEvent(ev);
+        renderTiles();
+        break;
+      }
       case "idle":
         activity = "idle";
         renderTiles();
@@ -2298,6 +2381,10 @@
         break;
       case "engine_event":
         engineEvent(msg.event || {});
+        break;
+      case "mic_test": // microphone test: started, recognising
+      case "mic_level": // ... and the live level
+        micEvent(msg);
         break;
       case "log":
         addLog(msg);

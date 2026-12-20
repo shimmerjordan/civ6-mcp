@@ -19,7 +19,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from civ_mcp.mentor.config import HTTP_KINDS, MentorConfig, RoleConfig
-from civ_mcp.mentor.llm.base import BackendError, ChatBackend, ChatMessage, ChatRequest
+from civ_mcp.mentor.llm.base import (
+    BackendError,
+    ChatBackend,
+    ChatMessage,
+    ChatRequest,
+    notify,
+)
 
 log = logging.getLogger(__name__)
 
@@ -107,9 +113,11 @@ class RoleRouter:
                 f"Role {self.role_name!r} has no usable backend ({reasons})"
             )
         errors: list[str] = []
+        failed = ("", "")  # the backend that failed just before, and why
         for index in self._ordered():
             backend = self.backends[index]
             produced = False
+            notify(req.on_attempt, backend.name, *failed)
             try:
                 async for delta in backend.stream(self._request_for(index, req)):
                     produced = True
@@ -133,6 +141,7 @@ class RoleRouter:
                 if produced:
                     raise
                 errors.append(f"{backend.name}: {exc}")
+                failed = (backend.name, str(exc))
         raise BackendError(
             f"All backends failed for role {self.role_name!r}: " + " | ".join(errors)
         )

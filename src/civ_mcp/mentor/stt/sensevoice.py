@@ -29,6 +29,7 @@ def find_model_files(model_dir: Path) -> tuple[Path, Path] | None:
 
 class SenseVoiceSTT:
     name = "sensevoice"
+    local = True  # runs on this PC; the microphone test only uses local recognisers
 
     def __init__(
         self,

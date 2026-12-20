@@ -136,6 +136,43 @@ def duration_ms(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> float:
     return len(pcm) / BYTES_PER_SAMPLE / sample_rate * 1000.0
 
 
+def db(level: float) -> float:
+    """A 0..1 level in dBFS, floored at -90."""
+    return round(20 * math.log10(max(level, 10 ** (-90 / 20))), 1)
+
+
+def mic_test_verdict(result: dict) -> dict:
+    """``status`` (ok | warn | fail) and an explanation for a microphone test result.
+
+    ``result`` holds ``silent`` and ``voiced`` (the talk key's own level
+    detector) and ``text``: what was recognised, or None without a local
+    recogniser (``stt_error`` when the local recogniser failed).
+    """
+    text = result.get("text")
+    if result.get("silent"):
+        return {
+            "status": "fail",
+            "verdict": "没录到声音：麦克风可能被静音，或者 Windows 的默认麦克风不是你正在用的那个。",
+        }
+    if not result.get("voiced"):
+        return {
+            "status": "warn",
+            "verdict": "有声音，但太小，听不出是在说话：靠近麦克风再说，或在 Windows 声音设置里调高麦克风音量。",
+        }
+    if text is None:
+        why = "本地识别出错" if result.get("stt_error") else "没有本地识别模型"
+        return {
+            "status": "ok",
+            "verdict": f"麦克风正常，能听到你说话（{why}，所以只测了音量）。",
+        }
+    if not text:
+        return {
+            "status": "warn",
+            "verdict": "听到你在说话，但没识别出字：说清楚、说完整一点再试。",
+        }
+    return {"status": "ok", "verdict": "麦克风正常，导师能听清你说的话。"}
+
+
 class MicRecorder:
     """Always-on microphone stream feeding a :class:`SegmentBuffer`."""
 
@@ -195,6 +232,20 @@ class MicRecorder:
     def silent(self) -> bool:
         """The recording (current or last) never rose above silence."""
         return self.buffer.peak_rms < SILENCE_RMS
+
+    @property
+    def peak(self) -> float:
+        """Loudest block of the recording (current or last), 0..1."""
+        return self.buffer.peak_rms
+
+    @property
+    def noise_floor(self) -> float:
+        return self.buffer.noise_floor
+
+    @property
+    def threshold(self) -> float:
+        """Level a voice must reach to count as one (see :class:`SegmentBuffer`)."""
+        return self.buffer.speech_threshold()
 
     def close(self) -> None:
         if self._stream is not None:
