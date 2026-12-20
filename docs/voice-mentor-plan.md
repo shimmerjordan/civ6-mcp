@@ -59,6 +59,8 @@
 | 合成 | edge-tts（免费） | Windows 自带语音（离线兜底）；本地 sherpa-onnx（后续） |
 | 播放 | 常开输出流，按键即打断 | |
 
+- **说话状态**：按下说话键，字幕和面板显示「请说话……」（蓝）；麦克风音量连续 80 ms 高于环境噪声的 3 倍（且不低于约 -44 dBFS），就变成「正在听你说……」（字幕绿色，面板红色）。整段都没有声音就不送去识别，提示检查麦克风，免得云端识别对着静音编出一句话。
+- **设备**：麦克风和扬声器默认用 Windows 的默认设备。每 2 秒问一次 Windows（Core Audio，约 6 ms）；变了就重启 PortAudio（约 80 ms），在新设备上重新打开。正在播的话接着播；按着说话键时等松开再换。设置里也可以指定设备，找不到时改用默认设备。
 - **提前准备**：简报在后台持续更新，按键前就准备好；按下键时预热连接、同时截图。
 - **流式**：模型第一句遇到逗号且够 6 个字就送去合成，边合成边播放。
 - **打断**：说话中按键，立刻停播、取消在途请求；被打断的这一轮不记入对话历史。
@@ -126,7 +128,7 @@
 ### 9.1 控制面板（推荐）
 
 - **打包版**：双击 `dist\CivMentor\CivMentor.exe`（或桌面快捷方式「文明6语音导师」）。目标电脑不需要装 Python。
-- **源码版**：双击仓库根目录的 `CivMentor.bat`（第一次会用 uv 装好依赖），界面和功能相同。原来单独的 agy 顾问窗口（`scripts\launch_gui.bat`、`python -m civ_mcp.gui`）已经并进这个面板，旧代码已删除。
+- **源码版**：双击仓库根目录的 `CivMentor.bat`，界面和功能相同。它每次启动先运行 `uv sync --inexact --frozen --extra gui --extra mentor` 补齐缺的组件（第一次几分钟，之后几秒）；失败时仍用已装好的启动，“自检”会列出缺少的组件，带「安装组件」按钮。原来单独的 agy 顾问窗口（`scripts\launch_gui.bat`、`python -m civ_mcp.gui`）已经并进这个面板，旧代码已删除。
 - 打开面板就自动启动导师（`[panel] auto_start = true`，可在“设置”里关）。导师跟着面板走：**面板窗口要一直开着**，关掉面板导师也停。左下角可以把窗口置顶、调不透明度（30%–100%），方便叠在无边框的游戏上面。
 - 页面：
   - **主页**：准备工作清单（每项带修复按钮）、回合/对局数据/你是谁/窗口模式/导师状态、对话记录、按住说话按钮、打字提问。
@@ -134,7 +136,7 @@
     - 「接口与 key」：OpenAI 官方接口（Responses）、任意 OpenAI 兼容接口（Chat Completions；预设硅基流动、DeepSeek、阿里云百炼、火山方舟、智谱、Kimi、OpenRouter，也可以自己填地址）、Qoder CN、agy。兼容接口可以设置接口地址、key（存进 Windows 凭据管理器，页面不回显）、代理、思考强度的传法（`reasoning_effort`、`enable_thinking`、`thinking_type` 或不传）、额外请求参数和请求头，还能读取模型列表。
     - 「各阶段用的模型」：快速回答、深度分析、回合提醒各有一串备选，从上到下依次尝试。每一行选接口、模型、思考强度（按接口类型列出能选的档位）、是否看图，可以单独测试、调整顺序。回合提醒留空 = 跟快速回答一样。
     - 「语音识别」：本地 SenseVoice，或任意支持 `/audio/transcriptions` 的云端接口。
-  - **设置**：说话键（可直接录键，支持鼠标侧键）、打开面板时自动启动导师、声音、设备、教学强度、字幕、游戏。
+  - **设置**：说话键（可直接录键，支持鼠标侧键）、打开面板时自动启动导师、声音、设备（显示现在用的 Windows 默认设备，有「Windows 声音设置」按钮；指定设备收在「改用指定设备」里）、教学强度、字幕、游戏。
   - **agy 顾问**：内嵌终端（ConPTY + xterm.js）里运行 agy，快捷问题一键发送；agy 设置（工具档位、视野、权限、模型、思考强度、你是谁），「保存并注册」会运行 `agy mcp add`；账号与额度；历史会话（置顶、改名、备注、关联对局、继续、压缩、清理）。
   - **对局**：五个数据源、点选你是哪位玩家、agy 分析哪一局和哪一回合（写进 `active_context.json`，agy 不用重启）、归档对局、游戏存档。
   - **观察 Mod**：一键安装/卸载、指纹、生成给朋友的安装包（zip 里有 `Install-Mod.bat`）。
@@ -185,7 +187,7 @@ Qoder 登录：运行 `<工具文件夹>\qoder\qoderclicn.exe login`（或面板
 | 模块 | 位置 |
 |---|---|
 | 配置、密钥、分段计时 | `mentor/config.py`、`mentor/trace.py` |
-| 热键、录音（含 300 ms 预录）、播放 | `mentor/audio/` |
+| 热键、录音（含 300 ms 预录、人声检测）、播放、跟随 Windows 默认设备 | `mentor/audio/`、`mentor/app.py` |
 | 识别：SenseVoice 本地 → OpenAI 云端 | `mentor/stt/` |
 | 合成：edge-tts → Windows SAPI；流式断句 | `mentor/tts/` |
 | 模型：OpenAI Responses / Chat、Qoder CN 与 agy 命令行、按角色回退 | `mentor/llm/` |
@@ -197,7 +199,7 @@ Qoder 登录：运行 `<工具文件夹>\qoder\qoderclicn.exe login`（或面板
 | 控制面板：网页界面、本机服务、控制器、agy 终端 | `mentor/gui/` |
 | 面板里的 agy 顾问、对局归档与回合切换、会话与存储管理 | `mentor/advisor/` |
 | 导师子进程（JSON 行协议） | `mentor/engine.py` |
-| 自检、一键安装任务 | `mentor/checks.py`、`mentor/setup_tasks.py` |
+| 自检、一键安装任务、缺少的 Python 组件 | `mentor/checks.py`、`mentor/setup_tasks.py`、`mentor/deps.py` |
 | 打包：PyInstaller 配置、图标、构建脚本 | `packaging/mentor/` |
 | 源码版启动器 | `CivMentor.bat` |
 
@@ -227,3 +229,10 @@ Qoder 登录：运行 `<工具文件夹>\qoder\qoderclicn.exe login`（或面板
   - 原来单独的 agy 顾问窗口（`civ_mcp.gui`、`scripts/launch_gui.bat`、`civ-mcp-gui` 命令）的功能移到面板的「agy 顾问」「对局」页和「工具」页的数据与存储。旧代码和 `tests/test_gui.py` 已删除，对应的测试放进 `tests/test_mentor_advisor.py` 和 `tests/test_matches_and_storage.py`。
   - 打包版带上 civ6-mcp 服务和终端组件：`CivMentor.exe mcp` 就是 agy 用的 MCP 服务；`selftest` 新增终端（ConPTY）和 MCP 服务（`initialize` 应答）两项检查。打包版不含工具 199 MB。
   - 测试：全量 1280 通过、2 跳过；按 CI 方式不装 extras 时 1278 通过、4 跳过。另在 WebView2 里跑了 40 项端到端检查：添加接口、读取模型列表、测试、保存（用本机假接口和内存密钥库，不碰真实云端和凭据管理器），以及终端输出、窗口置顶和不透明度、对局与回合切换、设置保存。截图模式 12 个页面正常，README 和文档的截图用的是合成的演示数据。
+- 2026-12-20：按另一台电脑上的报错修复，并按反馈改了设备和说话状态：
+  - 导师意外退出（代码 2147483651 = 0x80000003，`Tcl_AsyncDelete: async handler deleted by the wrong thread`）：字幕窗口的 Tk 对象自己引用自己，主循环结束后没有释放，之后被别的线程的垃圾回收释放，Tcl 就中止整个进程。现在在字幕线程里销毁并回收；导师子进程停下后直接退出，不再等解释器收尾。有一个测试在子进程里复现：旧代码崩溃，新代码正常退出。
+  - `No module named 'sounddevice'`、`'sherpa_onnx'`：源码版的 `CivMentor.bat` 在已有 `.venv` 时就不再装依赖，而手动运行不带 extras 的 `uv sync` 会把它们删掉。现在每次启动都运行 `uv sync --inexact --frozen --extra gui --extra mentor`；自检新增“缺少 Python 组件”一项，源码版带「安装组件」按钮（用同一条命令，只在仓库自己的 `.venv` 里装）；缺组件时的提示写明是哪个组件、怎么补。识别引擎全部加载失败时不再显示“语音识别已就绪”，部分失败时说明改用了哪一个。打包版的 `selftest` 加了一项 `components`：确认这项检查能找到打包进去的模块，不会误报缺组件。
+  - 设备跟随 Windows（见第 3 节）：去掉了虚拟声卡的提示；“设置”页显示现在用的设备，有「Windows 声音设置」按钮。扬声器打不开时清空待播的语音，不会一直等在坏掉的流上。
+  - 说话状态分成「请说话……」和「正在听你说……」（见第 3 节）；面板的按住说话按钮也一样（蓝 → 红）。
+  - 面板：页面先读状态、再连事件流，两者之间发出的事件会丢，比如导师就绪，面板就会一直显示“已停止”。现在事件流每次连上都重读一次状态。
+  - 测试：新增 `tests/test_mentor_audio.py`（25 个：人声检测、两种说话状态、静音不送识别、换设备要等松键、重开后语音队列保留、缺组件提示与安装、字幕窗口退出）。全量 1299 通过、2 跳过；按 CI 方式不装 extras 时 1297 通过、4 跳过。WebView2 端到端 24 项：说话按钮和导师状态、设备卡片、跟随切换、「Windows 声音设置」、「安装组件」（用假的 uv）。

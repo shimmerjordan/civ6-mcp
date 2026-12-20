@@ -63,14 +63,14 @@ The sidebar can pin the window on top (**窗口置顶**) and make it translucent
 
 | Page | What it is for |
 |---|---|
-| **主页** | Setup checklist with a fix button on each item; turn, game data, your player, game window and mentor status; the conversation with the mentor (push-to-talk or typed questions) |
+| **主页** | Setup checklist with a fix button on each item; turn, game data, your player, game window and mentor status; the conversation with the mentor (push-to-talk or typed questions). Holding the talk key or button shows **请说话…** in blue; once the mentor hears your voice it turns red, **正在听…** |
 | **模型** | **接口与 key**: OpenAI, any OpenAI-compatible endpoint (presets for SiliconFlow, DeepSeek, DashScope, Volcano Ark, Zhipu, Kimi, OpenRouter, or a custom address) with its base URL, key (kept in Windows Credential Manager), proxy, how the effort is sent, extra request body / headers and model list; Qoder CN and `agy` with their CLIs. **各阶段用的模型**: for each stage (快速回答 fast answers, 深度分析 deep analysis, 回合提醒 turn briefings) an ordered fallback chain where every entry picks provider, model, effort and whether it gets the screenshot, with a per-row test. **语音识别**: local SenseVoice or a cloud endpoint |
-| **设置** | Push-to-talk keys (record a key or a mouse side button), voice, audio devices, teaching level, subtitles, game options |
+| **设置** | Push-to-talk keys (record a key or a mouse side button), voice, audio devices, teaching level, subtitles, game options. The mentor uses Windows' default microphone and speaker and follows a change within seconds (a headset plugged in, or a new default in Windows' Sound settings). It moves the speech that is playing over, and waits for the talk key to be released. Pinning a device is under **改用指定设备** |
 | **agy 顾问** | The embedded `agy` terminal with quick prompts, agy's settings, account and quota, saved conversations (below) |
 | **对局** | The five data sources, which player you are, which match and turn the advisor reads, archived matches, save folders (section 4.5) |
 | **观察 Mod** | Install or uninstall the read-only observer mod v2, check its fingerprint, build a zip for friends |
 | **组件** | The tools folder (below), the SenseVoice download (official source or a mirror in China), the Qoder CN CLI (install, log in, list models), `agy` detection |
-| **自检**, **工具**, **日志** | Health checks; voice, microphone and latency tests, a desktop shortcut, folder shortcuts, storage (below), the briefing the mentor sends; logs |
+| **自检**, **工具**, **日志** | Health checks (missing Python components get an **安装组件** button when run from source); voice, microphone and latency tests, a desktop shortcut, folder shortcuts, storage (below), the briefing the mentor sends; logs |
 
 ![The models page: a fallback chain per stage](images/panel-models.png)
 
@@ -120,9 +120,9 @@ Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
 
 3. **Installing the control panel**
    * **Packaged (no Python on the game PC):** on a PC with uv, run `powershell -ExecutionPolicy Bypass -File packaging\mentor\build.ps1` in the clone. Copy the whole `dist\CivMentor\` folder to the game PC.
-   * **From source:** double-click `CivMentor.bat` in the clone. The first time, it runs:
+   * **From source:** double-click `CivMentor.bat` in the clone. Every start, it first runs the command below, which installs whatever is missing: a few minutes the first time, seconds after that. If it fails, the panel still opens with what is installed, and its **自检** page lists the missing components with an **安装组件** button.
      ```powershell
-     uv sync --extra gui --extra mentor
+     uv sync --inexact --frozen --extra gui --extra mentor
      ```
    > **Tip (`os error 32` on `civ-mcp.exe`):** If `agy` or your IDE has a background `civ-mcp.exe` running (from a civ6-mcp registered by hand as in step 4), Windows may lock that file during `uv sync`. Close the client holding it first. The panel's own registration runs `python -m civ_mcp`, which never locks `civ-mcp.exe`.
 
