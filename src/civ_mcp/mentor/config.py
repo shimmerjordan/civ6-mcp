@@ -8,11 +8,14 @@ Windows Credential Manager (via ``keyring``).
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
 import os
+import re
 import shutil
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +28,32 @@ log = logging.getLogger(__name__)
 CONFIG_FILENAME = "mentor.toml"
 KEYRING_SERVICE = "civ6-mentor"
 
+# openai = Responses API (api.openai.com); openai_chat = any OpenAI-compatible
+# Chat Completions endpoint (SiliconFlow, DeepSeek, DashScope, ...); qodercn and
+# agy are agent CLIs driven over their stream-json protocol.
 PROVIDER_KINDS = ("openai", "openai_chat", "qodercn", "agy")
+HTTP_KINDS = ("openai", "openai_chat")
+BUILTIN_PROVIDERS = ("openai", "qodercn", "agy")
+
+# "" = the model's own default. Which levels a model accepts depends on the provider.
+EFFORT_LEVELS = ("", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+EFFORTS_BY_KIND = {
+    "openai": ("", "none", "minimal", "low", "medium", "high", "xhigh"),
+    "openai_chat": ("", "none", "minimal", "low", "medium", "high", "xhigh", "max"),
+    "qodercn": ("", "none", "low", "medium", "high", "xhigh", "max"),
+    "agy": ("", "none", "low", "medium", "high", "xhigh", "max"),
+}
+# How an OpenAI-compatible endpoint takes the effort: "" = guess from the address.
+EFFORT_STYLES = ("", "reasoning_effort", "enable_thinking", "thinking_type", "none")
+# Whether a chain entry gets the game screenshot unless it says otherwise.
+VISION_BY_KIND = {"openai": True, "openai_chat": False, "qodercn": True, "agy": False}
+
+ROLE_NAMES = ("fast", "strategist", "briefing")
+MCP_PROFILES = ("readonly", "compact", "full")
+AGY_MODES = ("turbo", "auto", "accept-edits", "plan", "")
+LOG_SCOPES = ("fair", "self", "all")  # civ_mcp.settings.VALID_LOG_SCOPES
+
+_PROVIDER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
 @dataclass
@@ -47,12 +75,13 @@ class AudioConfig:
 
 @dataclass
 class SttConfig:
-    engine: str = "sensevoice"  # sensevoice | openai
+    engine: str = "sensevoice"  # sensevoice (local) | openai (cloud, any OpenAI-compatible provider)
     fallback: str = "openai"
-    sensevoice_dir: str = ""
+    provider: str = "openai"  # which provider the cloud engine uses
+    openai_model: str = "gpt-transcribe"  # the cloud model
+    sensevoice_dir: str = ""  # "" = <tools>/sensevoice
     num_threads: int = 2
     language: str = "zh"
-    openai_model: str = "gpt-transcribe"
 
 
 @dataclass
@@ -78,7 +107,9 @@ class VisionConfig:
 @dataclass
 class GameConfig:
     logs_dir: str = ""
-    local_player: str = ""
+    local_player: str = (
+        ""  # player id, nickname or civ (the agy advisor also takes names)
+    )
     scope: str = "fair"
     use_tuner: bool = False
     poll_ms: int = 200
@@ -105,13 +136,55 @@ class HudConfig:
 @dataclass
 class PanelConfig:
     auto_start: bool = True  # the control panel starts the mentor as soon as it opens
+    always_on_top: bool = False
+    opacity: float = 1.0
+
+
+@dataclass
+class ToolsConfig:
+    dir: str = ""  # where downloads go; "" = the "tools" folder next to the program
+
+
+@dataclass
+class AdvisorConfig:
+    """The agy advisor: Antigravity's CLI in the panel's terminal, reading the game via civ6-mcp."""
+
+    mcp_server_name: str = "civ6"
+    mcp_profile: str = "readonly"  # readonly | compact (read-only, fewer tools) | full
+    log_scope: str = (
+        "fair"  # fair = what you can see | self = only you | all = every player
+    )
+    agy_mode: str = (
+        "turbo"  # turbo (no permission prompts) | auto | accept-edits | plan | ""
+    )
+    agy_model: str = ""
+    agy_effort: str = ""
+    auto_launch: bool = True  # opening the agy page starts agy in the terminal
+    font_size: int = 13
+
+
+@dataclass
+class ChainEntry:
+    """One model in a stage's fallback chain."""
+
+    provider: str
+    model: str = ""
+    effort: str | None = (
+        None  # None: not given (older files), the role's reasoning_effort applies
+    )
+    vision: bool | None = None  # None: the provider kind's default (VISION_BY_KIND)
+
+    @property
+    def label(self) -> str:
+        return f"{self.provider}:{self.model or 'default'}"
 
 
 @dataclass
 class ProviderConfig:
     kind: str = "openai"
+    label: str = ""  # name shown in the panel; "" = the table name
     api_key_env: str = ""
-    keyring_user: str = ""
+    keyring_user: str = ""  # "" = the table name
     base_url: str = ""
     proxy: str = ""
     cli: str = ""
@@ -120,12 +193,20 @@ class ProviderConfig:
     keep_warm: bool = (
         True  # CLI providers: keep one process started ahead of the next question
     )
+    effort_style: str = (
+        ""  # openai_chat: how the endpoint takes the effort (EFFORT_STYLES)
+    )
+    models: list[str] = field(
+        default_factory=list
+    )  # names offered in the panel's lists
+    extra_body: dict[str, Any] = field(default_factory=dict)  # added to every request
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class RoleConfig:
-    chain: list[str] = field(default_factory=list)
-    reasoning_effort: str = ""
+    chain: list[ChainEntry] = field(default_factory=list)
+    reasoning_effort: str = ""  # effort for entries that do not give their own
     service_tier: str = ""
     max_output_tokens: int = 400
     temperature: float | None = None
@@ -136,10 +217,13 @@ class RoleConfig:
 def _default_providers() -> dict[str, ProviderConfig]:
     return {
         "openai": ProviderConfig(
-            kind="openai", api_key_env="OPENAI_API_KEY", keyring_user="openai"
+            kind="openai",
+            label="OpenAI",
+            api_key_env="OPENAI_API_KEY",
+            keyring_user="openai",
         ),
-        "qodercn": ProviderConfig(kind="qodercn", cli=""),
-        "agy": ProviderConfig(kind="agy", cli="agy"),
+        "qodercn": ProviderConfig(kind="qodercn", label="Qoder CN", cli=""),
+        "agy": ProviderConfig(kind="agy", label="Antigravity（agy）", cli="agy"),
     }
 
 
@@ -148,18 +232,41 @@ def _default_roles() -> dict[str, RoleConfig]:
         "fast": RoleConfig(
             # Backup when OpenAI has no key or fails: Qoder CN's DeepSeek-Flash with thinking off
             # starts answering in ~1.4 s once its spare process is warm (measured 2026-12-20).
-            chain=["openai:gpt-6-luna", "qodercn:DeepSeek-Flash"],
+            chain=[
+                ChainEntry("openai", "gpt-6-luna", "none"),
+                ChainEntry("qodercn", "DeepSeek-Flash", "none"),
+            ],
             reasoning_effort="none",
             max_output_tokens=350,
             timeout_s=20.0,
         ),
         "strategist": RoleConfig(
-            chain=["agy:gemini-4-neon-high", "qodercn", "openai:gpt-6.1-terra"],
+            chain=[
+                ChainEntry("agy", "gemini-4-neon-high", "low"),
+                ChainEntry("qodercn", "", ""),
+                ChainEntry("openai", "gpt-6.1-terra", "low"),
+            ],
             reasoning_effort="low",
             max_output_tokens=1200,
             timeout_s=180.0,
         ),
+        # Turn reminders. An empty chain uses the fast answers' models (and their warm process).
+        "briefing": RoleConfig(chain=[], max_output_tokens=350, timeout_s=30.0),
     }
+
+
+def app_dir() -> Path:
+    """The program's folder: CivMentor.exe's folder, or the repository root when run from source."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    root = Path(__file__).resolve().parents[3]
+    if (root / "pyproject.toml").is_file():
+        return root
+    return get_data_dir() / "mentor"  # installed as a package: no folder of our own
+
+
+def default_tools_dir() -> Path:
+    return app_dir() / "tools"
 
 
 @dataclass
@@ -173,26 +280,64 @@ class MentorConfig:
     coach: CoachConfig = field(default_factory=CoachConfig)
     hud: HudConfig = field(default_factory=HudConfig)
     panel: PanelConfig = field(default_factory=PanelConfig)
+    tools: ToolsConfig = field(default_factory=ToolsConfig)
+    advisor: AdvisorConfig = field(default_factory=AdvisorConfig)
     providers: dict[str, ProviderConfig] = field(default_factory=_default_providers)
     roles: dict[str, RoleConfig] = field(default_factory=_default_roles)
     data_dir: Path = field(default_factory=lambda: get_data_dir() / "mentor")
     source_path: Path | None = None
 
     @property
-    def models_dir(self) -> Path:
-        return self.data_dir / "models"
+    def tools_dir(self) -> Path:
+        return (
+            Path(self.tools.dir).expanduser()
+            if self.tools.dir.strip()
+            else default_tools_dir()
+        )
 
     @property
     def sensevoice_dir(self) -> Path:
         return (
-            Path(self.stt.sensevoice_dir)
+            Path(self.stt.sensevoice_dir).expanduser()
             if self.stt.sensevoice_dir
-            else self.models_dir / "sensevoice"
+            else self.tools_dir / "sensevoice"
         )
+
+    @property
+    def qoder_dir(self) -> Path:
+        return self.tools_dir / "qoder"
+
+    @property
+    def legacy_tool_dirs(self) -> dict[str, Path]:
+        """Where versions before the tools folder put the downloads."""
+        return {
+            "sensevoice": self.data_dir / "models" / "sensevoice",
+            "qoder": self.data_dir / "bin",
+        }
 
     @property
     def trace_path(self) -> Path:
         return self.data_dir / "trace.jsonl"
+
+    def provider_label(self, name: str) -> str:
+        p = self.providers.get(name)
+        return (p.label if p is not None and p.label else "") or name
+
+    def entry_effort(self, role: RoleConfig, entry: ChainEntry) -> str:
+        """The effort an entry runs with."""
+        if entry.effort is not None:
+            return entry.effort
+        effort = role.reasoning_effort
+        provider = self.providers.get(entry.provider)
+        if provider is not None and provider.kind == "qodercn" and effort != "none":
+            return ""  # older files: Qoder only ever got "thinking off" from the role
+        return effort
+
+    def entry_vision(self, entry: ChainEntry) -> bool:
+        if entry.vision is not None:
+            return entry.vision
+        provider = self.providers.get(entry.provider)
+        return VISION_BY_KIND.get(provider.kind if provider else "", False)
 
 
 def default_config_path() -> Path:
@@ -232,6 +377,40 @@ def _coerce(current: Any, value: Any, where: str) -> Any:
     return value
 
 
+def parse_chain_entry(value: Any, where: str) -> ChainEntry:
+    """``"provider:model"`` (older files) or ``{provider, model, effort, vision}``."""
+    if isinstance(value, str):
+        provider, _, model = value.strip().partition(":")
+        if not provider:
+            raise ValueError(f"{where}: empty entry")
+        return ChainEntry(provider.strip(), model.strip())
+    if not isinstance(value, dict):
+        raise ValueError(
+            f'{where}: expected "provider:model" or a table, got {value!r}'
+        )
+    provider = value.get("provider")
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError(f'{where}: needs provider = "..."')
+    model = value.get("model", "")
+    effort = value.get("effort")
+    vision = value.get("vision")
+    if not isinstance(model, str):
+        raise ValueError(f"{where}.model: expected a string")
+    if effort is not None and not isinstance(effort, str):
+        raise ValueError(f"{where}.effort: expected a string")
+    if vision is not None and not isinstance(vision, bool):
+        raise ValueError(f"{where}.vision: expected true/false")
+    for key in value:
+        if key not in ("provider", "model", "effort", "vision"):
+            log.warning("Unknown config key %s.%s (ignored)", where, key)
+    return ChainEntry(
+        provider.strip(),
+        model.strip(),
+        effort.strip() if isinstance(effort, str) else None,
+        vision,
+    )
+
+
 def _merge_dataclass(target: Any, values: dict[str, Any], where: str) -> None:
     known = {f.name: f for f in dataclasses.fields(target)}
     for key, value in values.items():
@@ -245,10 +424,41 @@ def _merge_dataclass(target: Any, values: dict[str, Any], where: str) -> None:
         if key == "temperature" and value is not None:
             setattr(target, key, float(value))
             continue
+        if key == "chain":
+            if isinstance(value, (str, dict)):
+                value = [value]
+            if not isinstance(value, list):
+                raise ValueError(f"{where}.chain: expected a list")
+            setattr(
+                target,
+                key,
+                [
+                    parse_chain_entry(v, f"{where}.chain[{i}]")
+                    for i, v in enumerate(value)
+                ],
+            )
+            continue
+        if key == "extra_body":
+            if not isinstance(value, dict):
+                raise ValueError(f"{where}.extra_body: expected a table")
+            setattr(target, key, copy.deepcopy(value))
+            continue
         setattr(target, key, _coerce(current, value, f"{where}.{key}"))
 
 
-_SECTIONS = ("hotkey", "audio", "stt", "tts", "vision", "game", "coach", "hud", "panel")
+_SECTIONS = (
+    "hotkey",
+    "audio",
+    "stt",
+    "tts",
+    "vision",
+    "game",
+    "coach",
+    "hud",
+    "panel",
+    "tools",
+    "advisor",
+)
 
 
 def config_from_dict(raw: dict[str, Any]) -> MentorConfig:
@@ -268,10 +478,6 @@ def config_from_dict(raw: dict[str, Any]) -> MentorConfig:
             kind=str(values.get("kind", name))
         )
         _merge_dataclass(provider, values, f"providers.{name}")
-        if provider.kind not in PROVIDER_KINDS:
-            raise ValueError(
-                f"providers.{name}.kind must be one of {', '.join(PROVIDER_KINDS)}"
-            )
         cfg.providers[name] = provider
 
     for name, values in (raw.get("roles") or {}).items():
@@ -290,19 +496,69 @@ def config_from_dict(raw: dict[str, Any]) -> MentorConfig:
 def validate_config(cfg: MentorConfig) -> None:
     if cfg.hotkey.mode not in ("push_to_talk", "call"):
         raise ValueError("hotkey.mode must be push_to_talk or call")
-    if cfg.stt.engine not in ("sensevoice", "openai"):
-        raise ValueError("stt.engine must be sensevoice or openai")
+    for key in ("engine", "fallback"):
+        value = getattr(cfg.stt, key)
+        if value not in ("sensevoice", "openai") and not (
+            key == "fallback" and value == ""
+        ):
+            raise ValueError(f"stt.{key} must be sensevoice or openai")
     if cfg.tts.engine not in ("edge", "sapi"):
         raise ValueError("tts.engine must be edge or sapi")
     if cfg.coach.teaching_level not in ("off", "light", "normal", "intense"):
         raise ValueError("coach.teaching_level must be off, light, normal or intense")
+    if not 0.3 <= cfg.panel.opacity <= 1.0:
+        raise ValueError("panel.opacity must be between 0.3 and 1.0")
+    if cfg.advisor.mcp_profile not in MCP_PROFILES:
+        raise ValueError(
+            f"advisor.mcp_profile must be one of {', '.join(MCP_PROFILES)}"
+        )
+    if cfg.advisor.agy_mode not in AGY_MODES:
+        raise ValueError(
+            'advisor.agy_mode must be turbo, auto, accept-edits, plan or ""'
+        )
+    if cfg.advisor.log_scope not in LOG_SCOPES:
+        raise ValueError("advisor.log_scope must be fair, self or all")
+    if not 10 <= cfg.advisor.font_size <= 24:
+        raise ValueError("advisor.font_size must be between 10 and 24")
+    if cfg.advisor.agy_effort not in EFFORTS_BY_KIND["agy"]:
+        raise ValueError(
+            f"advisor.agy_effort {cfg.advisor.agy_effort!r} is not an effort level"
+        )
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", cfg.advisor.mcp_server_name):
+        raise ValueError(
+            "advisor.mcp_server_name may only use letters, digits, - and _"
+        )
+    for name, provider in cfg.providers.items():
+        if not _PROVIDER_NAME_RE.match(name):
+            raise ValueError(
+                f"provider name {name!r}: use 1-32 letters, digits, - or _"
+            )
+        if provider.kind not in PROVIDER_KINDS:
+            raise ValueError(
+                f"providers.{name}.kind must be one of {', '.join(PROVIDER_KINDS)}"
+            )
+        if provider.effort_style not in EFFORT_STYLES:
+            raise ValueError(
+                f"providers.{name}.effort_style must be one of "
+                + ", ".join(s or '""' for s in EFFORT_STYLES)
+            )
+    if any(e in (cfg.stt.engine, cfg.stt.fallback) for e in ("openai",)):
+        provider = cfg.providers.get(cfg.stt.provider)
+        if provider is None or provider.kind not in HTTP_KINDS:
+            raise ValueError(
+                f"stt.provider {cfg.stt.provider!r} must name an OpenAI-compatible provider"
+            )
     for role_name, role in cfg.roles.items():
-        for item in role.chain:
-            provider = item.split(":", 1)[0]
-            if provider not in cfg.providers:
-                raise ValueError(
-                    f"roles.{role_name}.chain uses unknown provider {provider!r}"
-                )
+        if role.reasoning_effort not in EFFORT_LEVELS:
+            raise ValueError(
+                f"roles.{role_name}.reasoning_effort {role.reasoning_effort!r} is not an effort level"
+            )
+        for i, entry in enumerate(role.chain):
+            where = f"roles.{role_name}.chain[{i}]"
+            if entry.provider not in cfg.providers:
+                raise ValueError(f"{where} uses unknown provider {entry.provider!r}")
+            if entry.effort is not None and entry.effort not in EFFORT_LEVELS:
+                raise ValueError(f"{where}: {entry.effort!r} is not an effort level")
 
 
 def load_config(path: Path | None = None) -> MentorConfig:
@@ -318,6 +574,11 @@ def load_config(path: Path | None = None) -> MentorConfig:
     return cfg
 
 
+def keyring_user(cfg: MentorConfig, provider_name: str) -> str:
+    provider = cfg.providers.get(provider_name)
+    return (provider.keyring_user if provider is not None else "") or provider_name
+
+
 def get_secret(cfg: MentorConfig, provider_name: str) -> str | None:
     """API key for a provider: environment variable first, then keyring."""
     provider = cfg.providers.get(provider_name)
@@ -327,7 +588,7 @@ def get_secret(cfg: MentorConfig, provider_name: str) -> str | None:
         value = os.environ.get(provider.api_key_env, "").strip()
         if value:
             return value
-    user = provider.keyring_user or provider_name
+    user = keyring_user(cfg, provider_name)
     try:
         import keyring
 
@@ -368,6 +629,7 @@ def secret_source(cfg: MentorConfig, provider_name: str) -> str | None:
 
 CONFIG_TEMPLATE = """\
 # civ-mentor 配置。删掉的项使用默认值；密钥不要写在这里。
+# 模型、接口和各阶段用哪个模型，在控制面板的“模型”页设置最方便。
 
 [hotkey]
 push_to_talk = ["ralt", "xbutton2"]  # 任一组合按住即说话；可写 "ctrl+space"、"f8"、"xbutton1"
@@ -380,11 +642,12 @@ preroll_ms = 300       # 按键前预留的录音，防止吞掉第一个字
 mic_always_on = true   # 关掉后没有预留录音
 
 [stt]
-engine = "sensevoice"  # sensevoice（本地，免费）| openai
+engine = "sensevoice"  # sensevoice（本地，免费）| openai（云端，任意 OpenAI 兼容接口）
 fallback = "openai"    # 主引擎出错时的备选；"" 表示不用
-sensevoice_dir = ""    # 空 = <数据目录>/mentor/models/sensevoice
+provider = "openai"    # 云端识别用哪个接口（[providers.*] 里的名字）
+openai_model = "gpt-transcribe"  # 云端识别模型，例如硅基流动的 FunAudioLLM/SenseVoiceSmall
+sensevoice_dir = ""    # 空 = <工具文件夹>/sensevoice
 num_threads = 2
-openai_model = "gpt-transcribe"
 
 [tts]
 engine = "edge"        # edge（免费，联网）| sapi（Windows 自带，离线）
@@ -400,7 +663,7 @@ detail = "auto"
 
 [game]
 logs_dir = ""          # 空 = 自动（%LOCALAPPDATA%\\Firaxis Games\\Sid Meier's Civilization VI\\Logs）
-local_player = ""      # 多人局里你的昵称或文明；空 = 自动识别
+local_player = ""      # 你的玩家编号（agy 顾问也认昵称或文明）；空 = 自动识别
 scope = "fair"         # fair = 只用你自己界面能看到的信息
 use_tuner = false      # 单机练习时可开；联机里 FireTuner 不可用
 
@@ -415,36 +678,68 @@ font_size = 18
 
 [panel]
 auto_start = true      # 打开控制面板（CivMentor.exe）时自动启动导师
+always_on_top = false  # 控制面板窗口置顶
+opacity = 1.0          # 控制面板窗口不透明度（0.3 - 1）
 
+[tools]
+dir = ""               # 下载的工具（语音识别模型、Qoder 命令行）放哪里；空 = 程序旁边的 tools 文件夹
+
+[advisor]              # agy 顾问：在面板的终端里用 Antigravity，通过 civ6-mcp 读对局
+mcp_server_name = "civ6"
+mcp_profile = "readonly"    # readonly 只读 | compact 只读精简 | full 全部工具（单机，可操作游戏）
+log_scope = "fair"          # fair 只看你界面能看到的 | self 只看自己 | all 所有玩家（赛后复盘）
+agy_mode = "turbo"          # turbo 不反复确认 | auto | accept-edits | plan
+agy_model = ""
+agy_effort = ""
+auto_launch = true          # 打开“agy 顾问”页时自动启动 agy
+
+# 接口：openai = OpenAI 官方 Responses 接口；openai_chat = 任意 OpenAI 兼容接口（硅基流动等）；
+# qodercn、agy = 命令行。密钥用控制面板“模型”页或 civ-mentor set-key <名字> 存进凭据管理器。
 [providers.openai]
 kind = "openai"
-api_key_env = "OPENAI_API_KEY"   # 或用 civ-mentor set-key openai 存进凭据管理器
+api_key_env = "OPENAI_API_KEY"
 base_url = ""
 proxy = ""                        # 例如 "http://127.0.0.1:7890"
 
+# [providers.siliconflow]         # 例子：硅基流动
+# kind = "openai_chat"
+# label = "硅基流动"
+# base_url = "https://api.siliconflow.cn/v1"
+# effort_style = "enable_thinking" # 思考强度怎么传：reasoning_effort | enable_thinking | thinking_type | none
+# models = ["deepseek-ai/DeepSeek-V3"]
+# extra_body = {}                 # 每次请求额外带上的参数
+
 [providers.qodercn]
 kind = "qodercn"
-cli = ""                          # 留空自动找 qoderclicn（civ-mentor tools qoder 可安装）；
-                                  # 注意 PATH 里的 qodercn 通常是 IDE 启动器，不能用
+cli = ""                          # 留空自动找 qoderclicn（控制面板“组件”页可安装）
 keep_warm = true                  # 导师运行时预先开好一个进程：回答约 1 秒出字，否则要等约 15 秒
 
 [providers.agy]
 kind = "agy"
 cli = "agy"
-proxy = ""
 
+# 各阶段的模型：从上到下依次尝试，前一个没有 key、没登录或出错时用下一个。
+# effort = 思考强度："" 模型默认 | none 不思考（最快）| minimal | low | medium | high | xhigh | max
+# vision = 是否把游戏截图发给这个模型（不看图的模型填 false）
 [roles.fast]
-chain = ["openai:gpt-6-luna", "qodercn:DeepSeek-Flash"]  # 没有 OpenAI key 或它出错时用 Qoder
-                                  # Qoder 可选模型：qoderclicn --list-models（如 Qwen3.8-Flash 更省额度）
-reasoning_effort = "none"
-service_tier = ""                 # 填 "fast" 首字更快，价格翻倍
+chain = [
+  { provider = "openai", model = "gpt-6-luna", effort = "none" },
+  { provider = "qodercn", model = "DeepSeek-Flash", effort = "none" },
+]
+service_tier = ""                 # 填 "fast" 首字更快，价格翻倍（只对 OpenAI 官方）
 max_output_tokens = 350
 
 [roles.strategist]
-chain = ["agy:gemini-4-neon-high", "qodercn", "openai:gpt-6.1-terra"]
-reasoning_effort = "low"
+chain = [
+  { provider = "agy", model = "gemini-4-neon-high", effort = "low" },
+  { provider = "qodercn", model = "", effort = "" },
+  { provider = "openai", model = "gpt-6.1-terra", effort = "low" },
+]
 max_output_tokens = 1200
 enabled = true
+
+[roles.briefing]                  # 回合提醒；chain 为空 = 跟快速回答用同样的模型
+chain = []
 """
 
 
@@ -467,6 +762,21 @@ SAVED_HEADER = """\
 """
 
 
+def _plain(value: Any) -> Any:
+    """Dataclasses to tables, without the None values TOML cannot hold."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {
+            f.name: _plain(getattr(value, f.name))
+            for f in dataclasses.fields(value)
+            if getattr(value, f.name) is not None
+        }
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items() if v is not None}
+    return value
+
+
 def _diff_dataclass(current: Any, default: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for f in dataclasses.fields(current):
@@ -477,7 +787,7 @@ def _diff_dataclass(current: Any, default: Any) -> dict[str, Any]:
             if sub:
                 out[f.name] = sub
         elif value != base:
-            out[f.name] = value
+            out[f.name] = _plain(value)
     return out
 
 
@@ -490,7 +800,7 @@ def config_to_dict(cfg: MentorConfig, *, only_changes: bool = True) -> dict[str,
         values = (
             _diff_dataclass(current, getattr(default, section))
             if only_changes
-            else dataclasses.asdict(current)
+            else _plain(current)
         )
         if values:
             raw[section] = values
@@ -498,11 +808,19 @@ def config_to_dict(cfg: MentorConfig, *, only_changes: bool = True) -> dict[str,
         entries: dict[str, Any] = {}
         for name, item in getattr(cfg, table).items():
             base = defaults.get(name)
-            values = (
-                dataclasses.asdict(item)
-                if base is None or not only_changes
-                else _diff_dataclass(item, base)
-            )
+            if not only_changes:
+                values = _plain(item)
+            elif base is not None:
+                values = _diff_dataclass(item, base)
+            elif isinstance(item, ProviderConfig):  # a provider the user added
+                values = {
+                    "kind": item.kind,
+                    **_diff_dataclass(item, ProviderConfig(kind=item.kind)),
+                }
+            else:
+                values = _diff_dataclass(item, RoleConfig()) or {
+                    "enabled": item.enabled
+                }
             if values:
                 entries[name] = values
         if entries:
@@ -534,12 +852,19 @@ def _toml_value(value: Any) -> str:
             value, ensure_ascii=False
         )  # a JSON string is a valid TOML basic string
     if isinstance(value, (list, tuple)):
+        if value and all(isinstance(v, dict) for v in value):
+            # One inline table per line keeps model chains readable.
+            return "[\n" + "".join(f"  {_toml_value(v)},\n" for v in value) + "]"
         return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     if isinstance(value, dict):
+        if not value:
+            return "{}"
         return (
             "{ "
             + ", ".join(
-                f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in value.items()
+                f"{_toml_key(str(k))} = {_toml_value(v)}"
+                for k, v in value.items()
+                if v is not None
             )
             + " }"
         )
@@ -547,7 +872,7 @@ def _toml_value(value: Any) -> str:
 
 
 def dump_toml(raw: dict[str, Any]) -> str:
-    """Minimal TOML writer for the config's shapes (scalars, string lists, string tables)."""
+    """Minimal TOML writer for the config's shapes (scalars, lists, inline tables)."""
     lines: list[str] = []
     for key, value in raw.items():
         if not isinstance(value, dict) and value is not None:
@@ -573,9 +898,20 @@ def dump_toml(raw: dict[str, Any]) -> str:
     return "\n".join(lines).lstrip("\n") + "\n"
 
 
-def merge_settings(cfg: MentorConfig, changes: dict[str, Any]) -> MentorConfig:
-    """A new, validated config: ``cfg`` with ``changes`` ({section: {key: value}}) applied."""
+def merge_settings(
+    cfg: MentorConfig,
+    changes: dict[str, Any],
+    *,
+    providers: dict[str, dict[str, Any]] | None = None,
+) -> MentorConfig:
+    """A new, validated config: ``cfg`` with ``changes`` ({section: {key: value}}) applied.
+
+    ``providers``, when given, replaces the provider tables: a provider left out is
+    removed (the built-in ones always exist, with their defaults).
+    """
     raw = config_to_dict(cfg)
+    if providers is not None:
+        raw["providers"] = {name: dict(values) for name, values in providers.items()}
     for section, values in changes.items():
         if isinstance(values, dict) and section in ("providers", "roles"):
             table = raw.setdefault(section, {})

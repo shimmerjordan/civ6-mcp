@@ -2,19 +2,33 @@
 
 ``OpenAIResponsesBackend`` talks to the official Responses API (used for the
 fast spoken answers). ``OpenAIChatBackend`` speaks Chat Completions and covers
-OpenAI-compatible services (DeepSeek, Qwen, local servers, ...).
+OpenAI-compatible services (SiliconFlow, DeepSeek, DashScope, local servers,
+...). Those services take the reasoning effort in different ways; the
+provider's ``effort_style`` says which (see :func:`effort_params`).
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlparse
 
 from civ_mcp.mentor.llm.base import BackendError, ChatRequest, Usage
 
 log = logging.getLogger(__name__)
+
+# thinking_budget (tokens) for endpoints that take enable_thinking + thinking_budget.
+THINKING_BUDGETS = {
+    "minimal": 512,
+    "low": 1024,
+    "medium": 4096,
+    "high": 16384,
+    "xhigh": 32768,
+    "max": 32768,
+}
 
 
 def make_async_client(
@@ -22,6 +36,7 @@ def make_async_client(
     *,
     base_url: str = "",
     proxy: str = "",
+    headers: dict[str, str] | None = None,
     timeout_s: float = 60.0,
     max_retries: int = 1,
 ) -> Any:
@@ -32,16 +47,73 @@ def make_async_client(
         api_key=api_key,
         base_url=base_url or None,
         http_client=http_client,
+        default_headers=dict(headers) if headers else None,
         timeout=timeout_s,
         max_retries=max_retries,
     )
 
 
+def client_for(cfg: Any, provider_name: str, clients: dict[str, Any]) -> Any | None:
+    """The shared async client of an OpenAI-type provider; None without an API key."""
+    if provider_name in clients:
+        return clients[provider_name]
+    from civ_mcp.mentor.config import get_secret
+
+    key = get_secret(cfg, provider_name)
+    if not key:
+        return None
+    p = cfg.providers[provider_name]
+    clients[provider_name] = make_async_client(
+        key, base_url=p.base_url, proxy=p.proxy, headers=p.headers
+    )
+    return clients[provider_name]
+
+
+def guess_effort_style(base_url: str) -> str:
+    """How an OpenAI-compatible endpoint takes the reasoning effort, from its address."""
+    if not base_url.strip():
+        return "reasoning_effort"  # api.openai.com
+    host = (urlparse(base_url.strip()).hostname or "").lower()
+    if any(h in host for h in ("siliconflow", "dashscope", "aliyuncs")):
+        return "enable_thinking"
+    if any(h in host for h in ("bigmodel.cn", "z.ai", "volces.com", "volcengine")):
+        return "thinking_type"
+    if any(h in host for h in ("deepseek.com", "moonshot")):
+        return "none"  # these pick thinking by model name
+    return "reasoning_effort"
+
+
+def effort_params(style: str, effort: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(request parameters, extra body fields) that carry ``effort`` in ``style``."""
+    if not effort or style == "none":
+        return {}, {}
+    if style == "reasoning_effort":
+        return {"reasoning_effort": "xhigh" if effort == "max" else effort}, {}
+    if style == "enable_thinking":
+        if effort == "none":
+            return {}, {"enable_thinking": False}
+        return {}, {
+            "enable_thinking": True,
+            "thinking_budget": THINKING_BUDGETS.get(effort, 4096),
+        }
+    if style == "thinking_type":
+        return {}, {"thinking": {"type": "disabled" if effort == "none" else "enabled"}}
+    return {}, {}
+
+
 class OpenAIResponsesBackend:
-    def __init__(self, client: Any, model: str, *, name: str = "openai"):
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        *,
+        name: str = "openai",
+        extra_body: dict[str, Any] | None = None,
+    ):
         self.client = client
         self.model = model
         self.name = f"{name}:{model}"
+        self.extra_body = copy.deepcopy(extra_body or {})
         self.last_usage: Usage | None = None
         self._last_prewarm = 0.0
 
@@ -76,6 +148,8 @@ class OpenAIResponsesBackend:
             params["prompt_cache_key"] = req.cache_key
         if req.temperature is not None:
             params["temperature"] = req.temperature
+        if self.extra_body:
+            params["extra_body"] = copy.deepcopy(self.extra_body)
         return params
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[str]:
@@ -126,10 +200,21 @@ class OpenAIResponsesBackend:
 class OpenAIChatBackend:
     """Chat Completions for OpenAI-compatible endpoints."""
 
-    def __init__(self, client: Any, model: str, *, name: str = "openai_chat"):
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        *,
+        name: str = "openai_chat",
+        effort_style: str = "",
+        base_url: str = "",
+        extra_body: dict[str, Any] | None = None,
+    ):
         self.client = client
         self.model = model
         self.name = f"{name}:{model}"
+        self.effort_style = effort_style or guess_effort_style(base_url)
+        self.extra_body = copy.deepcopy(extra_body or {})
         self.last_usage: Usage | None = None
 
     def build_params(self, req: ChatRequest) -> dict[str, Any]:
@@ -150,10 +235,13 @@ class OpenAIChatBackend:
             "stream": True,
             "max_tokens": max(16, req.max_output_tokens),
         }
-        if req.reasoning_effort:
-            params["reasoning_effort"] = req.reasoning_effort
+        top, extra = effort_params(self.effort_style, req.reasoning_effort)
+        params.update(top)
+        extra.update(copy.deepcopy(self.extra_body))  # the provider's own settings win
         if req.temperature is not None:
             params["temperature"] = req.temperature
+        if extra:
+            params["extra_body"] = extra
         return params
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[str]:

@@ -41,26 +41,27 @@ def test_settings_view_covers_every_field_and_round_trips():
 def test_form_to_changes_coerces_and_nests():
     changes = ctl.form_to_changes(
         {
-            "roles.fast.chain": "qodercn:DeepSeek-Flash,  openai:gpt-6-luna ,",
             "hud.font_size": "20.0",
             "tts.volume": "0.5",
             "panel.auto_start": "false",
             "vision.on_keypress": True,
-            "providers.openai.proxy": None,
+            "game.local_player": None,
+            # Models and keys are saved by the models page (save_models), not this form.
+            "roles.fast.chain": "qodercn:DeepSeek-Flash",
+            "providers.openai.proxy": "http://127.0.0.1:7890",
             "not.a.field": "ignored",
         }
     )
     assert changes == {
-        "roles": {"fast": {"chain": ["qodercn:DeepSeek-Flash", "openai:gpt-6-luna"]}},
         "hud": {"font_size": 20},
         "tts": {"volume": 0.5},
         "panel": {"auto_start": False},
         "vision": {"on_keypress": True},
-        "providers": {"openai": {"proxy": ""}},
+        "game": {"local_player": ""},
     }
     cfg = mc.merge_settings(mc.MentorConfig(), changes)
-    assert cfg.roles["fast"].chain == ["qodercn:DeepSeek-Flash", "openai:gpt-6-luna"]
     assert cfg.hud.font_size == 20 and cfg.panel.auto_start is False
+    assert [e.provider for e in cfg.roles["fast"].chain] == ["openai", "qodercn"]
 
 
 def test_form_to_changes_refuses_bad_hotkeys():
@@ -238,6 +239,8 @@ def panel(tmp_path):
         "<html><script src=/static/app.js></script></html>", encoding="utf-8"
     )
     (static / "app.js").write_text("console.log(1)", encoding="utf-8")
+    (static / "vendor").mkdir()
+    (static / "vendor" / "xterm.js").write_text("/* xterm */", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("do not serve", encoding="utf-8")
     fake = _FakeController()
     server = PanelServer(fake, static)
@@ -269,6 +272,8 @@ def test_server_serves_the_page_with_a_content_security_policy(panel):
     assert "default-src 'self'" in headers["Content-Security-Policy"]
     status, headers, _ = _request(server, "GET", "/static/app.js")
     assert status == 200 and headers["Content-Type"].startswith("text/javascript")
+    status, _, body = _request(server, "GET", "/static/vendor/xterm.js")
+    assert status == 200 and body == b"/* xterm */"
     assert server.page_url().startswith(f"http://127.0.0.1:{server.port}/?token=")
 
 
@@ -278,6 +283,9 @@ def test_server_serves_the_page_with_a_content_security_policy(panel):
         "/static/../secret.txt",
         "/static/..%2Fsecret.txt",
         "/static/%2e%2e/secret.txt",
+        "/static/vendor/../../secret.txt",
+        "/static/vendor",
+        "/static/",
         "/static/nope.js",
         "/secret.txt",
     ],
@@ -468,6 +476,79 @@ def test_server_streams_events(panel):
         conn.close()
 
 
+class _EchoSession:
+    def __init__(self, argv, **kw):
+        self.out: list[str] = ["\x1b[32m欢迎\x1b[0m\r\n"]
+        self.pid = None
+        self.closed = False
+
+    def start(self):
+        pass
+
+    def is_alive(self):
+        return not self.closed
+
+    def read_chunk(self, size=4096):
+        if self.out:
+            return self.out.pop(0)
+        time.sleep(0.02)
+        return ""
+
+    def write(self, data):
+        self.out.append(data)
+
+    def resize(self, cols, rows):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def _sse_messages(resp):
+    while True:
+        line = resp.fp.readline()
+        if not line:
+            return
+        if line.startswith(b"data: "):
+            yield json.loads(line[6:])
+
+
+def test_server_streams_the_terminal(panel):
+    from civ_mcp.mentor.advisor.terminal import TerminalManager
+
+    server, fake = panel
+    assert _request(server, "GET", f"/api/term?token={server.token}")[0] == 404
+    fake.terminal = TerminalManager(session_factory=_EchoSession)
+    assert _request(server, "GET", "/api/term?token=wrong")[0] == 401
+    fake.terminal.start(["shell"], cwd=None, env=None)
+    assert _wait_for(lambda: "欢迎" in fake.terminal.snapshot()["data"])
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    try:
+        conn.request(
+            "GET",
+            f"/api/term?token={server.token}",
+            headers={"Host": f"127.0.0.1:{server.port}"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200
+        messages = _sse_messages(resp)
+        first = next(messages)  # what the terminal showed before the page connected
+        assert first == {
+            "type": "replay",
+            "gen": 1,
+            "data": "\x1b[32m欢迎\x1b[0m\r\n",
+            "running": True,
+        }
+        fake.terminal.write("dir\r")
+        assert next(messages) == {"type": "output", "gen": 1, "data": "dir\r"}
+        fake.terminal.start(["agy"], cwd=None, env=None)
+        assert next(messages) == {"type": "reset", "gen": 2}
+        assert next(messages)["data"].endswith("欢迎\x1b[0m\r\n")
+    finally:
+        conn.close()
+        fake.terminal.stop()
+
+
 # ---------------------------------------------------------------------------
 # Controller (temporary config, no engine, no devices)
 # ---------------------------------------------------------------------------
@@ -476,9 +557,15 @@ def test_server_streams_events(panel):
 @pytest.fixture
 def controller(tmp_path, monkeypatch):
     path = tmp_path / "mentor.toml"
-    path.write_text("[panel]\nauto_start = false\n", encoding="utf-8")
+    path.write_text(
+        f"data_dir = '{tmp_path / 'data'}'\n\n[panel]\nauto_start = false\n",
+        encoding="utf-8",
+    )
     c = ctl.Controller(path)
     monkeypatch.setattr(c, "_refresh_checks_soon", lambda: None)
+    monkeypatch.setattr(
+        ctl, "secret_source", lambda cfg, name: None
+    )  # not the real keyring
     return c
 
 

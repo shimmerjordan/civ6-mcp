@@ -1,21 +1,24 @@
 """Per-role fallback chains.
 
-A role (``fast``, ``strategist``) lists backends in order. The router tries
-them in turn and only moves on if a backend fails before producing any text;
-once words have been spoken a mid-answer failure is raised instead of
-silently switching voice. A failing backend sits out a short cooldown.
+A role (``fast``, ``strategist``, ``briefing``) lists models in order. The
+router tries them in turn and only moves on if a backend fails before
+producing any text; once words have been spoken a mid-answer failure is
+raised instead of silently switching voice. A failing backend sits out a
+short cooldown. Each entry has its own reasoning effort, and entries for
+text-only models never receive the game screenshot.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from civ_mcp.mentor.config import MentorConfig, RoleConfig, get_secret
+from civ_mcp.mentor.config import HTTP_KINDS, MentorConfig, RoleConfig
 from civ_mcp.mentor.llm.base import BackendError, ChatBackend, ChatMessage, ChatRequest
 
 log = logging.getLogger(__name__)
@@ -29,11 +32,22 @@ class _Health:
 
 
 @dataclass
+class RouteOpts:
+    """How one chain entry is called."""
+
+    effort: str | None = (
+        None  # None: the request's effort (CLI backends bake it into argv)
+    )
+    vision: bool = True  # False: the screenshot is left out for this model
+
+
+@dataclass
 class RoleRouter:
     role_name: str
     role: RoleConfig
     backends: list[ChatBackend]
     unavailable: dict[str, str] = field(default_factory=dict)
+    opts: list[RouteOpts] = field(default_factory=list)  # parallel to backends
     cooldown_s: float = 60.0
     _health: dict[str, _Health] = field(default_factory=dict)
     last_backend: str | None = None
@@ -54,14 +68,34 @@ class RoleRouter:
             setattr(req, key, value)
         return req
 
-    def _ordered(self) -> list[ChatBackend]:
+    def _opt(self, index: int) -> RouteOpts:
+        return self.opts[index] if index < len(self.opts) else RouteOpts()
+
+    def _ordered(self) -> list[int]:
         now = time.monotonic()
         ready = [
-            b
-            for b in self.backends
+            i
+            for i, b in enumerate(self.backends)
             if self._health.get(b.name, _Health()).cooldown_until <= now
         ]
-        return ready or list(self.backends)
+        return ready or list(range(len(self.backends)))
+
+    def takes_images(self) -> bool:
+        """Whether the model asked first accepts the game screenshot."""
+        order = self._ordered()
+        return bool(order) and self._opt(order[0]).vision
+
+    def _request_for(self, index: int, req: ChatRequest) -> ChatRequest:
+        opt = self._opt(index)
+        changes: dict[str, Any] = {}
+        if opt.effort is not None:
+            changes["reasoning_effort"] = opt.effort
+        if not opt.vision and any(m.images for m in req.messages):
+            changes["messages"] = [
+                dataclasses.replace(m, images=[]) if m.images else m
+                for m in req.messages
+            ]
+        return dataclasses.replace(req, **changes) if changes else req
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[str]:
         if not self.backends:
@@ -73,10 +107,11 @@ class RoleRouter:
                 f"Role {self.role_name!r} has no usable backend ({reasons})"
             )
         errors: list[str] = []
-        for backend in self._ordered():
+        for index in self._ordered():
+            backend = self.backends[index]
             produced = False
             try:
-                async for delta in backend.stream(req):
+                async for delta in backend.stream(self._request_for(index, req)):
                     produced = True
                     self.last_backend = backend.name
                     yield delta
@@ -106,11 +141,21 @@ class RoleRouter:
         return "".join([delta async for delta in self.stream(req)])
 
     async def prewarm(self) -> None:
-        for backend in self._ordered()[:1]:
+        for index in self._ordered()[:1]:
             try:
-                await backend.prewarm()
+                await self.backends[index].prewarm()
             except Exception as exc:
-                log.debug("prewarm failed for %s: %s", backend.name, exc)
+                log.debug("prewarm failed for %s: %s", self.backends[index].name, exc)
+
+    def describe(self) -> list[str]:
+        """Backend names with their effort, for status displays."""
+        out = []
+        for i, b in enumerate(self.backends):
+            effort = self._opt(i).effort
+            if effort is None:
+                effort = getattr(b, "effort", "") or ""
+            out.append(f"{b.name}（{effort}）" if effort else b.name)
+        return out
 
     def status(self) -> list[dict[str, Any]]:
         rows = []
@@ -146,13 +191,13 @@ def build_router(
         AgyProtocol,
         QoderProtocol,
         StreamJsonCliBackend,
-        resolve_cli,
+        resolve_agy_cli,
         resolve_qoder_cli,
     )
     from civ_mcp.mentor.llm.openai_backend import (
         OpenAIChatBackend,
         OpenAIResponsesBackend,
-        make_async_client,
+        client_for,
     )
 
     role = cfg.roles.get(role_name)
@@ -160,72 +205,82 @@ def build_router(
         raise ValueError(f"Unknown role {role_name!r}")
     clients = clients if clients is not None else {}
     backends: list[ChatBackend] = []
+    opts: list[RouteOpts] = []
     unavailable: dict[str, str] = {}
     workdir = cfg.data_dir / "cli-workdir"
 
-    for item in role.chain:
-        provider_name, _, model = item.partition(":")
+    for entry in role.chain:
+        provider_name, model = entry.provider, entry.model
         provider = cfg.providers[provider_name]
-        label = f"{provider_name}:{model or 'default'}"
-        if provider.kind in ("openai", "openai_chat"):
+        effort = cfg.entry_effort(role, entry)
+        vision = cfg.entry_vision(entry)
+        label = entry.label
+        if provider.kind in HTTP_KINDS:
             if not model:
-                unavailable[label] = "没写模型名（写法：提供方:模型）"
+                unavailable[label] = "没写模型名（在“模型”页选一个模型）"
                 continue
-            client = clients.get(provider_name)
+            client = client_for(cfg, provider_name, clients)
             if client is None:
-                key = get_secret(cfg, provider_name)
-                if not key:
-                    unavailable[label] = (
-                        "没有 API key（在控制面板“设置”页填写，或 civ-mentor set-key "
-                        + provider_name
-                        + "）"
-                    )
-                    continue
-                client = make_async_client(
-                    key, base_url=provider.base_url, proxy=provider.proxy
+                unavailable[label] = (
+                    "没有 API key（在控制面板“模型”页填写，或 civ-mentor set-key "
+                    + provider_name
+                    + "）"
                 )
-                clients[provider_name] = client
-            cls = (
-                OpenAIResponsesBackend
-                if provider.kind == "openai"
-                else OpenAIChatBackend
-            )
-            backends.append(cls(client, model, name=provider_name))
+                continue
+            if provider.kind == "openai":
+                backend: Any = OpenAIResponsesBackend(
+                    client, model, name=provider_name, extra_body=provider.extra_body
+                )
+            else:
+                backend = OpenAIChatBackend(
+                    client,
+                    model,
+                    name=provider_name,
+                    effort_style=provider.effort_style,
+                    base_url=provider.base_url,
+                    extra_body=provider.extra_body,
+                )
+            backends.append(backend)
+            opts.append(RouteOpts(effort=effort, vision=vision))
         elif provider.kind in ("qodercn", "agy"):
             if provider.kind == "qodercn":
-                cli, reason = resolve_qoder_cli(provider.cli, cfg.data_dir / "bin")
-                if cli is None:
-                    unavailable[label] = reason
-                    continue
+                cli, reason = resolve_qoder_cli(
+                    provider.cli,
+                    [cfg.qoder_dir, cfg.legacy_tool_dirs["qoder"]],
+                )
             else:
-                cli = provider.cli or provider.kind
-                if resolve_cli(cli) is None:
-                    unavailable[label] = f"没有找到 {cli} 命令（没安装或不在 PATH 里）"
-                    continue
-            # reasoning_effort "none" (the fast role) turns Qoder's thinking off: measured
-            # 2026-12-20, DeepSeek-Flash then starts answering in 1.4 s instead of 7.5 s for Auto.
-            thinking = "disabled" if role.reasoning_effort == "none" else ""
-            # Roles share one backend per CLI, model and thinking mode, so they share its warm spare.
-            shared_key = f"cli:{provider_name}:{model}:{thinking}"
+                cli, reason = resolve_agy_cli(provider.cli)
+            if cli is None:
+                unavailable[label] = reason
+                continue
+            # Effort is part of the CLI's command line, so it is fixed per process.
+            # Roles share one backend per CLI, model and effort, so they share its warm spare.
+            shared_key = f"cli:{provider_name}:{model}:{effort}"
             if shared_key in clients:
                 backends.append(clients[shared_key])
+                opts.append(RouteOpts(effort=None, vision=vision))
                 continue
             env = dict(provider.env)
             if provider.proxy:
                 env.setdefault("HTTPS_PROXY", provider.proxy)
                 env.setdefault("HTTP_PROXY", provider.proxy)
-            secret = get_secret(cfg, provider_name)
-            if secret and provider.kind == "qodercn":
-                env.setdefault("QODERCN_PERSONAL_ACCESS_TOKEN", secret)
             if provider.kind == "qodercn":
+                from civ_mcp.mentor.config import get_secret
+
+                secret = get_secret(cfg, provider_name)
+                if secret:
+                    env.setdefault("QODERCN_PERSONAL_ACCESS_TOKEN", secret)
+                # Effort "none" turns Qoder's thinking off: measured 2026-12-20, DeepSeek-Flash
+                # then starts answering in 1.4 s instead of 7.5 s for Auto.
                 protocol: Any = QoderProtocol(
-                    model=model, thinking=thinking, extra_args=provider.extra_args
+                    model=model,
+                    thinking="disabled" if effort == "none" else "",
+                    reasoning_effort="" if effort == "none" else effort,
+                    extra_args=provider.extra_args,
                 )
             else:
                 protocol = AgyProtocol(
-                    model=model,
-                    effort=role.reasoning_effort,
-                    extra_args=provider.extra_args,
+                    model=model, effort=effort, extra_args=provider.extra_args
                 )
             backend = StreamJsonCliBackend(
                 provider_name,
@@ -236,10 +291,16 @@ def build_router(
                 workdir=workdir / provider_name,
                 keep_warm=provider.keep_warm,
             )
+            backend.effort = effort
             clients[shared_key] = backend
             backends.append(backend)
+            opts.append(RouteOpts(effort=None, vision=vision))
         else:
             unavailable[label] = f"未知的提供方类型 {provider.kind!r}"
     return RoleRouter(
-        role_name=role_name, role=role, backends=backends, unavailable=unavailable
+        role_name=role_name,
+        role=role,
+        backends=backends,
+        unavailable=unavailable,
+        opts=opts,
     )

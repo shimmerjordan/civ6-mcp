@@ -2,7 +2,7 @@
 
 civ-mentor gui                  the control panel (CivMentor.exe opens it directly)
 civ-mentor init-config          write mentor.toml with commented defaults
-civ-mentor set-key openai       store an API key in Windows Credential Manager
+civ-mentor set-key NAME         store a provider's API key in Windows Credential Manager
 civ-mentor doctor               check keys, tools, audio, models, game logs, mod
 civ-mentor models sensevoice    download the local speech-recognition model
 civ-mentor tools qoder          fetch the Qoder CN agent CLI (qoderclicn)
@@ -13,6 +13,7 @@ civ-mentor status               what the mentor currently knows about the game
 civ-mentor run                  push-to-talk mentor (Ctrl+C to quit)
 civ-mentor bench                measure speech and model latency
 civ-mentor mod build|install|status   the read-only observer mod
+civ-mentor mcp                  the civ6 MCP server over stdio (for the agy advisor)
 """
 
 from __future__ import annotations
@@ -21,12 +22,14 @@ import argparse
 import asyncio
 import getpass
 import logging
+import os
 import sys
 import time
 from pathlib import Path
 
 from civ_mcp.mentor.config import (
     default_config_path,
+    keyring_user,
     load_config,
     set_secret,
     write_default_config,
@@ -62,7 +65,7 @@ def cmd_set_key(args: argparse.Namespace) -> int:
     if not secret:
         _print("没有输入，未保存")
         return 1
-    set_secret(args.provider, secret, cfg.providers[args.provider].keyring_user)
+    set_secret(args.provider, secret, keyring_user(cfg, args.provider))
     _print("已保存到 Windows 凭据管理器")
     return 0
 
@@ -133,7 +136,7 @@ def cmd_tools(args: argparse.Namespace) -> int:
 
 
 FIX_HINTS = {
-    "set_openai_key": "civ-mentor set-key openai",
+    "set_key": "在控制面板“模型”页填写，或 civ-mentor set-key <接口名>",
     "install_qoder": "civ-mentor tools qoder",
     "qoder_login": "运行 qoderclicn login（或控制面板“组件”页的登录按钮）",
     "download_model": "civ-mentor models sensevoice",
@@ -378,6 +381,90 @@ def cmd_selftest(args: argparse.Namespace) -> int:
 
         return sorted(p.name for p in STATIC_DIR.iterdir())
 
+    def terminal() -> str:
+        """Run one command on a pseudo console, the way the agy advisor page does."""
+        from civ_mcp.mentor.advisor.terminal import PtySession
+
+        # The marker only appears once cmd expands the variable: the command text
+        # (which the console may also show as the window title) never contains it.
+        marker = "CIVMENTOR_PTY_OK"
+        session = PtySession(
+            ["cmd.exe", "/d", "/k", "echo", "CIVMENTOR_%CIVMENTOR_PROBE%"],
+            env=dict(os.environ, CIVMENTOR_PROBE="PTY_OK"),
+            rows=10,
+            cols=80,
+        )
+        session.start()
+        out = ""
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and marker not in out:
+                chunk = session.read_chunk(4096)
+                if chunk:
+                    out += chunk
+                else:
+                    time.sleep(0.05)
+        finally:
+            session.close()
+        if marker not in out:
+            raise RuntimeError(f"no output from the pseudo console: {out[-200:]!r}")
+        return "ok"
+
+    def mcp_server() -> str:
+        """Start the civ6 MCP server the way agy does and wait for its answer to initialize."""
+        import queue
+        import subprocess
+        import threading
+
+        from civ_mcp.mentor.advisor import agy
+
+        proc = subprocess.Popen(
+            agy.mcp_server_command("readonly"),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=agy.augmented_env(None),
+            creationflags=0x08000000
+            if sys.platform == "win32"
+            else 0,  # no console window
+        )
+        lines: queue.Queue[bytes] = queue.Queue()
+
+        def read() -> None:
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(b"")
+
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            hello = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "civmentor-selftest", "version": "1"},
+                },
+            }
+            proc.stdin.write((json.dumps(hello) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    line = lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise RuntimeError("no answer within 60 s") from None
+                if not line:
+                    raise RuntimeError(f"the server exited ({proc.poll()})")
+                reply = json.loads(line)
+                if reply.get("id") == 1:
+                    info = reply["result"]["serverInfo"]
+                    return f"{info.get('name', '')} {info.get('version', '')}".strip()
+        finally:
+            proc.kill()
+            proc.wait(10)
+
     def sensevoice() -> str:
         from civ_mcp.mentor.stt.sensevoice import SenseVoiceSTT
 
@@ -436,6 +523,8 @@ def cmd_selftest(args: argparse.Namespace) -> int:
             "civ_mcp.mentor.game.observer_mod", fromlist=["x"]
         ).expected_fingerprint(),
     )
+    probe("terminal", terminal)
+    probe("mcp_server", mcp_server)
     if args.full:
         probe("sensevoice", sensevoice)
     text = json.dumps(results, ensure_ascii=False, indent=1)
@@ -454,7 +543,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     notes: list[str] = []
     clients: dict = {}
     tts = app.build_tts(cfg, notes)
-    fast, _ = app.build_routers(cfg, clients, notes)
+    fast = app.build_routers(cfg, clients, notes)["fast"]
     sentence = "先把学院建在山脚下，下回合就能拿到尤里卡。"
 
     async def go() -> None:
@@ -488,6 +577,15 @@ def cmd_bench(args: argparse.Namespace) -> int:
             _print("快速模型不可用：" + "；".join(notes))
 
     asyncio.run(go())
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """The civ6 MCP server over stdio (what the agy advisor connects to)."""
+    from civ_mcp.server import main as server_main
+
+    sys.argv = ["civ-mcp"] + (["--profile", args.profile] if args.profile else [])
+    server_main()
     return 0
 
 
@@ -599,7 +697,9 @@ def make_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-hud", action="store_true", help="不显示字幕")
     s.set_defaults(fn=cmd_run)
 
-    s = sub.add_parser("gui", help="打开控制面板（一键启动、设置、Mod、组件、自检）")
+    s = sub.add_parser(
+        "gui", help="打开控制面板（导师、模型、agy 顾问、Mod、组件、自检）"
+    )
     s.add_argument(
         "--screenshot", help=argparse.SUPPRESS
     )  # test hook: save the window to this PNG and quit
@@ -621,6 +721,10 @@ def make_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("bench", help="测语音合成和模型延迟")
     s.add_argument("-n", type=int, default=3)
     s.set_defaults(fn=cmd_bench)
+
+    s = sub.add_parser("mcp", help="以 stdio 方式运行 civ6 MCP 服务（给 agy 顾问用）")
+    s.add_argument("--profile", choices=["full", "readonly", "compact"])
+    s.set_defaults(fn=cmd_mcp)
 
     s = sub.add_parser("mod", help="只读观察者 Mod")
     s.add_argument("mod_cmd", choices=["build", "install", "status"])
@@ -668,14 +772,17 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if getattr(sys, "frozen", False) and _subcommand(argv) is None:
         argv.append("gui")  # double-clicking CivMentor.exe opens the control panel
-    if _subcommand(argv) != "engine":  # the engine keeps its stdout pipe for events
+    if _subcommand(argv) not in (
+        "engine",
+        "mcp",
+    ):  # these keep stdout for their protocol
         _ensure_stdio()
         try:
             sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
         except Exception:
             pass
     args = make_parser().parse_args(argv)
-    if args.cmd != "engine":
+    if args.cmd not in ("engine", "mcp"):
         logging.basicConfig(
             level=logging.DEBUG if args.verbose else logging.WARNING,
             format="%(asctime)s %(levelname)s %(name)s: %(message)s",

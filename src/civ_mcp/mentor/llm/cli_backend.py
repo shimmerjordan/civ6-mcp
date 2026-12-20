@@ -288,12 +288,31 @@ def _is_ide_launcher(path: str) -> bool:
     return (p.parent / "code.cmd").exists() and not bridge.is_file()
 
 
+def resolve_agy_cli(configured: str = "") -> tuple[str | None, str]:
+    """Find Antigravity's ``agy`` CLI (it installs to %LOCALAPPDATA%\\agy\\bin, which a
+    freshly started program may not have on PATH yet)."""
+    names = [configured] if configured else []
+    names.append("agy")
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        names.append(str(Path(local) / "agy" / "bin" / "agy.exe"))
+    else:
+        names.append(str(Path.home() / ".local" / "bin" / "agy"))
+    for name in dict.fromkeys(names):
+        path = resolve_cli(name)
+        if path is not None:
+            return path, ""
+    return None, "没有找到 agy 命令（安装 Antigravity 后会自动识别）"
+
+
 def resolve_qoder_cli(
-    configured: str, bin_dir: Path | None = None
+    configured: str, bin_dirs: Path | list[Path] | None = None
 ) -> tuple[str | None, str]:
     """Find the Qoder CN agent CLI. Returns (path or None, reason when None)."""
+    if isinstance(bin_dirs, Path):
+        bin_dirs = [bin_dirs]
     names = [configured] if configured else []
-    names += [str(bin_dir / "qoderclicn.exe")] if bin_dir is not None else []
+    names += [str(d / "qoderclicn.exe") for d in bin_dirs or []]
     names += ["qoderclicn", "qodercn"]
     rejected = ""
     for name in dict.fromkeys(names):
@@ -523,6 +542,7 @@ class StreamJsonCliBackend:
         self.name = (
             f"{provider}:{model}" if model else provider
         )  # no model: the CLI's own default (Qoder: Auto)
+        self.effort = ""  # for display; the effort itself is in the protocol's argv
         self.env = {**os.environ, **(env or {})}
         self.workdir = workdir
         self.keep_warm = keep_warm

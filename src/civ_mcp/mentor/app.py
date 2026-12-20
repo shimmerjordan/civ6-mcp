@@ -28,16 +28,11 @@ def local_player_id(cfg: MentorConfig) -> int | None:
 def openai_client(
     cfg: MentorConfig, clients: dict[str, Any], provider: str = "openai"
 ) -> Any | None:
-    if provider in clients:
-        return clients[provider]
-    key = get_secret(cfg, provider)
-    if not key:
-        return None
-    from civ_mcp.mentor.llm.openai_backend import make_async_client
+    from civ_mcp.mentor.llm.openai_backend import client_for
 
-    p = cfg.providers[provider]
-    clients[provider] = make_async_client(key, base_url=p.base_url, proxy=p.proxy)
-    return clients[provider]
+    if provider not in cfg.providers:
+        return None
+    return client_for(cfg, provider, clients)
 
 
 def build_stt(
@@ -64,16 +59,22 @@ def build_stt(
                     f"本地识别模型不在 {cfg.sensevoice_dir}（在控制面板“组件”页下载，或 civ-mentor models sensevoice）"
                 )
         elif name == "openai":
-            client = openai_client(cfg, clients)
+            provider = cfg.stt.provider
+            client = openai_client(cfg, clients, provider)
             if client is None:
                 notes.append(
-                    "没有 OpenAI key，云端语音识别不可用（在控制面板“设置”页填写）"
+                    f"没有 {cfg.provider_label(provider)} 的 API key，云端语音识别不可用（在控制面板“模型”页填写）"
                 )
                 continue
             from civ_mcp.mentor.stt.openai_stt import OpenAISTT
 
             engines.append(
-                OpenAISTT(client, model=cfg.stt.openai_model, language=cfg.stt.language)
+                OpenAISTT(
+                    client,
+                    model=cfg.stt.openai_model,
+                    language=cfg.stt.language,
+                    name=f"{provider}:{cfg.stt.openai_model}",
+                )
             )
         else:
             notes.append(f"未知的语音识别引擎 {name!r}")
@@ -104,33 +105,44 @@ def build_tts(cfg: MentorConfig, notes: list[str]) -> Any | None:
     return FallbackTTS(engines) if engines else None
 
 
+ROLE_LABELS = {"fast": "快速回答", "strategist": "深度分析", "briefing": "回合提醒"}
+
+
 def build_routers(
     cfg: MentorConfig, clients: dict[str, Any], notes: list[str]
-) -> tuple[Any, Any]:
+) -> dict[str, Any]:
+    """{"fast", "strategist", "briefing"} -> router or None (stage turned off).
+
+    The briefing stage without models of its own uses the fast stage's router.
+    """
     from civ_mcp.mentor.llm.router import build_router
 
-    routers: list[Any] = []
-    for role in ("fast", "strategist"):
+    routers: dict[str, Any] = {}
+    for role in ("fast", "strategist", "briefing"):
         rc = cfg.roles.get(role)
         if rc is None or not rc.enabled:
-            routers.append(None)
+            routers[role] = None
+            continue
+        if role == "briefing" and not rc.chain:
+            routers[role] = routers.get("fast")
             continue
         router = build_router(cfg, role, clients=clients)
         for backend, reason in router.unavailable.items():
-            notes.append(f"{role} 角色的 {backend} 不可用：{reason}")
-        routers.append(router)
-    return routers[0], routers[1]
+            notes.append(f"{ROLE_LABELS[role]}的 {backend} 不可用：{reason}")
+        routers[role] = router
+    return routers
 
 
 def build_parts(cfg: MentorConfig, *, audio: bool = True) -> MentorParts:
     notes: list[str] = []
     clients: dict[str, Any] = {}
-    fast, strategist = build_routers(cfg, clients, notes)
+    routers = build_routers(cfg, clients, notes)
     parts = MentorParts(
         stt=build_stt(cfg, clients, notes) if audio else None,
         tts=build_tts(cfg, notes),
-        fast=fast,
-        strategist=strategist,
+        fast=routers["fast"],
+        strategist=routers["strategist"],
+        briefing=routers["briefing"],
         notes=notes,
     )
     if audio:

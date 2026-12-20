@@ -1,4 +1,5 @@
-"""Cloud recognition with OpenAI's transcription endpoint (one upload per utterance)."""
+"""Cloud recognition through an OpenAI-compatible ``/audio/transcriptions`` endpoint
+(OpenAI, SiliconFlow, ...): one upload per utterance."""
 
 from __future__ import annotations
 
@@ -8,8 +9,6 @@ from civ_mcp.mentor.stt.base import pcm16_to_wav
 
 
 class OpenAISTT:
-    name = "openai"
-
     def __init__(
         self,
         client: Any,
@@ -17,7 +16,9 @@ class OpenAISTT:
         model: str = "gpt-transcribe",
         language: str = "zh",
         keywords: list[str] | None = None,
+        name: str = "openai",
     ):
+        self.name = name
         self.client = client
         self.model = model
         self.language = language

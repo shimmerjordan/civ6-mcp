@@ -193,6 +193,87 @@ def capture_own_window(title: str, path: Path) -> bool:
         win32gui.ReleaseDC(hwnd, hwnd_dc)
 
 
+def set_window_prefs(title: str, *, always_on_top: bool, opacity: float) -> bool:
+    """Keep this process's window above others and set its opacity (0.3 - 1).
+
+    Plain Win32 calls, safe from any thread: pywebview's own ``on_top`` setter
+    deadlocks when called from a server thread (WinForms Invoke under the GIL).
+    """
+    hwnd = find_own_window(title)
+    if hwnd is None:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    set_pos = user32.SetWindowPos
+    set_pos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    set_pos.restype = wintypes.BOOL
+    hwnd_topmost, hwnd_notopmost = wintypes.HWND(-1), wintypes.HWND(-2)
+    flags = (
+        0x0001 | 0x0002 | 0x0010 | 0x4000
+    )  # NOSIZE | NOMOVE | NOACTIVATE | ASYNCWINDOWPOS
+    set_pos(hwnd, hwnd_topmost if always_on_top else hwnd_notopmost, 0, 0, 0, 0, flags)
+
+    get_style = user32.GetWindowLongW
+    get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_style.restype = ctypes.c_long
+    set_style = user32.SetWindowLongW
+    set_style.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    set_alpha = user32.SetLayeredWindowAttributes
+    set_alpha.argtypes = [
+        wintypes.HWND,
+        wintypes.COLORREF,
+        ctypes.c_ubyte,
+        wintypes.DWORD,
+    ]
+    gwl_exstyle, ws_ex_layered, lwa_alpha = -20, 0x00080000, 0x2
+    alpha = max(77, min(255, round(float(opacity) * 255)))
+    style = get_style(hwnd, gwl_exstyle)
+    if alpha >= 255:
+        if style & ws_ex_layered:
+            set_alpha(hwnd, 0, 255, lwa_alpha)
+    else:
+        if not style & ws_ex_layered:
+            set_style(hwnd, gwl_exstyle, style | ws_ex_layered)
+        set_alpha(hwnd, 0, alpha, lwa_alpha)
+    return True
+
+
+def pick_folder(owner_title: str, prompt: str, start: str = "") -> str | None:
+    """The shell's folder dialog, owned by this process's window; None when cancelled."""
+    if not IS_WINDOWS:
+        raise OSError("folder dialogs are only supported on Windows")
+    import pythoncom
+    import win32gui
+    from win32com.shell import shell
+
+    def on_event(hwnd: int, msg: int, lparam: int, data: object) -> int:
+        if msg == 1 and start:  # BFFM_INITIALIZED: preselect the current folder
+            win32gui.SendMessage(hwnd, 0x467, 1, start)  # BFFM_SETSELECTIONW
+        return 0
+
+    pythoncom.CoInitialize()  # apartment threaded, as the dialog requires
+    try:
+        flags = 0x0001 | 0x0010 | 0x0040  # RETURNONLYFSDIRS | EDITBOX | NEWDIALOGSTYLE
+        pidl, _name, _image = shell.SHBrowseForFolder(
+            find_own_window(owner_title) or 0, None, prompt, flags, on_event, None
+        )
+        if not pidl:
+            return None
+        return str(shell.SHGetPathFromIDListW(pidl))
+    finally:
+        pythoncom.CoUninitialize()
+
+
 def close_own_window(title: str) -> bool:
     hwnd = find_own_window(title)
     if hwnd is None:

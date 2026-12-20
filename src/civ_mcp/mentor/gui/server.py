@@ -1,9 +1,11 @@
 """Loopback web server between the control panel page and the :class:`Controller`.
 
-- ``GET /`` and ``GET /static/<file>``: the page (no secrets in it)
+- ``GET /`` and ``GET /static/<path>``: the page (no secrets in it)
 - ``GET /api/state``: everything the page shows (needs the ``X-Mentor-Token`` header)
 - ``POST /api/action/<name>``: run an action, JSON body (needs the header)
 - ``GET /api/events?token=...``: server-sent events (EventSource cannot send headers)
+- ``GET /api/term?token=...``: the agy terminal's output as server-sent events; what
+  is typed goes back through the ``term_input`` action
 
 It listens on 127.0.0.1 only, on a random port, and checks the Host header so a
 web page in a browser cannot reach it through DNS rebinding. The token is new
@@ -177,19 +179,27 @@ class PanelServer:
                         )
                         return
                     try:
-                        self._send_json(HTTPStatus.OK, server.controller.state())
+                        state = server.controller.state()
                     except Exception as exc:
                         log.exception("state failed")
                         self._send_json(
                             HTTPStatus.INTERNAL_SERVER_ERROR,
                             {"ok": False, "error": str(exc)},
                         )
-                elif path == "/api/events":
+                        return
+                    # A page that closes meanwhile drops the connection: handle_error stays quiet.
+                    self._send_json(HTTPStatus.OK, state)
+                elif path in ("/api/events", "/api/term"):
                     token = parse_qs(parts.query).get("token", [""])[0]
                     if not server.token_ok(token):
                         self._send(HTTPStatus.UNAUTHORIZED, b"bad token", "text/plain")
                         return
-                    self._events()
+                    if path == "/api/events":
+                        self._events()
+                    elif getattr(server.controller, "terminal", None) is not None:
+                        self._term()
+                    else:
+                        self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
                 else:
                     self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 
@@ -198,7 +208,11 @@ class PanelServer:
 
             def _static(self, name: str) -> None:
                 target = (server.static_dir / name).resolve()
-                if target.parent != server.static_dir or not target.is_file():
+                if (
+                    server.static_dir
+                    not in target.parents  # also refuses ../ and links out
+                    or not target.is_file()
+                ):
                     self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
                     return
                 ctype = (
@@ -242,6 +256,37 @@ class PanelServer:
                     pass
                 finally:
                     hub.unsubscribe(q)
+                    self.close_connection = True
+
+            def _term(self) -> None:
+                terminal = server.controller.terminal
+                sub, replay = terminal.subscribe()
+                try:
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "keep-alive")
+                    self.end_headers()
+                    self.wfile.write(b"retry: 1000\n\ndata: " + _json(replay) + b"\n\n")
+                    self.wfile.flush()
+                    while not server._stopping.is_set():
+                        if (
+                            sub.overflow
+                        ):  # the page fell behind: start it over from the buffer
+                            msg = terminal.resync(sub)
+                        else:
+                            try:
+                                msg = sub.queue.get(timeout=PING_EVERY_S)
+                            except queue.Empty:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                                continue
+                        self.wfile.write(b"data: " + _json(msg) + b"\n\n")
+                        self.wfile.flush()
+                except OSError:  # the page closed or reloaded
+                    pass
+                finally:
+                    terminal.unsubscribe(sub)
                     self.close_connection = True
 
             # -- POST -------------------------------------------------------

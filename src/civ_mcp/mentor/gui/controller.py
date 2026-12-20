@@ -2,16 +2,19 @@
 
 The web server calls :meth:`Controller.action` from its request threads and
 streams :class:`EventHub` messages to the page. Slow work (downloads, checks,
-tests) runs as named background tasks that report progress as events.
+tests, agy commands) runs as named background tasks that report progress as
+events. The agy terminal streams separately (see :mod:`civ_mcp.mentor.advisor.terminal`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -22,10 +25,24 @@ from pathlib import Path
 from typing import Any
 
 from civ_mcp.mentor import __version__, winutil
+from civ_mcp.mentor.advisor.terminal import TerminalManager
 from civ_mcp.mentor.config import (
+    AGY_MODES,
+    BUILTIN_PROVIDERS,
+    EFFORT_STYLES,
+    EFFORTS_BY_KIND,
+    HTTP_KINDS,
+    LOG_SCOPES,
+    MCP_PROFILES,
+    PROVIDER_KINDS,
+    ROLE_NAMES,
+    VISION_BY_KIND,
     MentorConfig,
+    RoleConfig,
     default_config_path,
+    default_tools_dir,
     delete_secret,
+    keyring_user,
     load_config,
     merge_settings,
     save_config,
@@ -35,13 +52,12 @@ from civ_mcp.mentor.config import (
 
 log = logging.getLogger(__name__)
 
-# Form fields of the settings page: dotted path -> type.
+# Form fields of the settings page: dotted path -> type. Models and the agy
+# advisor have pages of their own (save_models, advisor_save).
 FIELDS: dict[str, type] = {
     "hotkey.push_to_talk": list,
     "audio.input_device": str,
     "audio.output_device": str,
-    "stt.engine": str,
-    "stt.fallback": str,
     "tts.engine": str,
     "tts.fallback": str,
     "tts.edge_voice": str,
@@ -60,13 +76,17 @@ FIELDS: dict[str, type] = {
     "hud.opacity": float,
     "hud.bottom_margin": int,
     "panel.auto_start": bool,
-    "providers.openai.proxy": str,
-    "providers.openai.base_url": str,
-    "providers.qodercn.keep_warm": bool,
-    "roles.fast.chain": list,
-    "roles.fast.service_tier": str,
-    "roles.strategist.chain": list,
-    "roles.strategist.enabled": bool,
+}
+
+ADVISOR_FIELDS: dict[str, type] = {
+    "mcp_server_name": str,
+    "mcp_profile": str,
+    "log_scope": str,
+    "agy_mode": str,
+    "agy_model": str,
+    "agy_effort": str,
+    "auto_launch": bool,
+    "font_size": int,
 }
 
 EDGE_VOICES = [
@@ -79,24 +99,6 @@ EDGE_VOICES = [
     ("zh-CN-shaanxi-XiaoniNeural", "晓妮（陕西话）"),
     ("zh-TW-HsiaoChenNeural", "曉臻（台湾）"),
     ("zh-HK-HiuGaaiNeural", "曉佳（粤语）"),
-]
-
-FAST_PRESETS = [
-    ("openai:gpt-6-luna, qodercn:DeepSeek-Flash", "OpenAI 优先，Qoder 备用（默认）"),
-    ("qodercn:DeepSeek-Flash", "只用 Qoder · DeepSeek-Flash（实测首字 1.4 秒）"),
-    ("qodercn:Qwen3.8-Flash", "只用 Qoder · Qwen3.8-Flash（更省额度，首字 2.3 秒）"),
-    ("openai:gpt-6-luna", "只用 OpenAI"),
-]
-
-STRATEGIST_PRESETS = [
-    (
-        "agy:gemini-4-neon-high, qodercn, openai:gpt-6.1-terra",
-        "agy → Qoder → OpenAI（默认）",
-    ),
-    ("qodercn", "只用 Qoder · Auto"),
-    ("qodercn:Qwen4-Max", "只用 Qoder · Qwen4-Max"),
-    ("qodercn:DeepSeek-V4-Pro", "只用 Qoder · DeepSeek-V4-Pro"),
-    ("openai:gpt-6.1-terra", "只用 OpenAI"),
 ]
 
 HOTKEY_PRESETS = [
@@ -116,7 +118,85 @@ TEACHING_LEVELS = [
     ("intense", "多讲原理"),
 ]
 
-SECRET_PROVIDERS = ("openai", "qodercn")
+KIND_LABELS = {
+    "openai": "OpenAI 官方（Responses 接口）",
+    "openai_chat": "OpenAI 兼容接口（Chat Completions）",
+    "qodercn": "Qoder CN 命令行",
+    "agy": "Antigravity 命令行（agy）",
+}
+EFFORT_LABELS = {
+    "": "模型默认",
+    "none": "不思考（最快）",
+    "minimal": "极少",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "很高",
+    "max": "最高",
+}
+EFFORT_STYLE_LABELS = {
+    "": "按接口地址自动判断",
+    "reasoning_effort": "reasoning_effort 参数（OpenAI、OpenRouter 等）",
+    "enable_thinking": "enable_thinking + thinking_budget（硅基流动、百炼）",
+    "thinking_type": "thinking.type（智谱、火山方舟）",
+    "none": "不传（DeepSeek、Kimi：换模型来选是否思考）",
+}
+# Ready-made OpenAI-compatible endpoints. Model lists change often: the panel reads
+# them from the endpoint ("读取模型列表") instead of shipping names that go stale.
+PROVIDER_PRESETS = [
+    {
+        "id": "siliconflow",
+        "label": "硅基流动",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "effort_style": "enable_thinking",
+    },
+    {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "effort_style": "none",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+    },
+    {
+        "id": "dashscope",
+        "label": "阿里云百炼",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "effort_style": "enable_thinking",
+    },
+    {
+        "id": "ark",
+        "label": "火山方舟",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "effort_style": "thinking_type",
+    },
+    {
+        "id": "zhipu",
+        "label": "智谱",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "effort_style": "thinking_type",
+    },
+    {
+        "id": "moonshot",
+        "label": "Kimi（月之暗面）",
+        "base_url": "https://api.moonshot.cn/v1",
+        "effort_style": "none",
+    },
+    {
+        "id": "openrouter",
+        "label": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "effort_style": "reasoning_effort",
+    },
+    {
+        "id": "custom",
+        "label": "其他 OpenAI 兼容接口",
+        "base_url": "",
+        "effort_style": "",
+    },
+]
+ROLE_TEXT = {"fast": "快速回答", "strategist": "深度分析", "briefing": "回合提醒"}
+SECRET_KINDS = HTTP_KINDS  # the CLIs log in with their own accounts
+_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 TASK_LABELS = {
     "checks": "自检",
@@ -131,6 +211,21 @@ TASK_LABELS = {
     "bench": "延迟测试",
     "briefing_preview": "读取对局数据",
     "sapi_voices": "读取系统语音",
+    "list_models": "读取模型列表",
+    "test_model": "测试模型",
+    "move_tools": "移动工具文件夹",
+    "agy_sync": "注册到 agy",
+    "agy_status": "读取 agy 账号",
+    "agy_models": "读取 agy 模型",
+    "conversations": "读取 agy 会话",
+    "conv_compact": "压缩会话",
+    "conv_clean": "清理会话",
+    "matches": "读取对局",
+    "match_archive": "归档对局",
+    "sources": "检查数据源",
+    "storage": "统计存储",
+    "storage_export": "导出备份",
+    "data_dir": "更换数据文件夹",
 }
 
 
@@ -147,8 +242,7 @@ def settings_view(cfg: MentorConfig) -> dict[str, Any]:
     return {path: _get_path(cfg, path) for path in FIELDS}
 
 
-def _coerce_field(path: str, value: Any) -> Any:
-    kind = FIELDS[path]
+def _coerce(kind: type, value: Any) -> Any:
     if kind is list:
         if isinstance(value, str):
             return [v.strip() for v in value.split(",") if v.strip()]
@@ -167,12 +261,12 @@ def _coerce_field(path: str, value: Any) -> Any:
 
 
 def form_to_changes(values: dict[str, Any]) -> dict[str, Any]:
-    """{"tts.engine": "sapi", "roles.fast.chain": "a, b"} -> nested changes for merge_settings."""
+    """{"tts.engine": "sapi", "hud.font_size": "20"} -> nested changes for merge_settings."""
     changes: dict[str, Any] = {}
     for path, raw in values.items():
         if path not in FIELDS:
             continue
-        value = _coerce_field(path, raw)
+        value = _coerce(FIELDS[path], raw)
         parts = path.split(".")
         node = changes
         for key in parts[:-1]:
@@ -215,6 +309,203 @@ def engine_argv(config_path: Path | None) -> list[str]:
     if config_path is not None:
         base += ["--config", str(config_path)]
     return base + ["engine"]
+
+
+# ---------------------------------------------------------------------------
+# The models page
+# ---------------------------------------------------------------------------
+
+
+def models_view(cfg: MentorConfig) -> dict[str, Any]:
+    """Providers, each stage's chain and the cloud speech recognition, for the models page."""
+    providers = []
+    for name, p in cfg.providers.items():
+        providers.append(
+            {
+                "name": name,
+                "kind": p.kind,
+                "label": p.label,
+                "base_url": p.base_url,
+                "proxy": p.proxy,
+                "api_key_env": p.api_key_env,
+                "effort_style": p.effort_style,
+                "models": list(p.models),
+                "extra_body": p.extra_body,
+                "headers": p.headers,
+                "cli": p.cli,
+                "keep_warm": p.keep_warm,
+                "builtin": name in BUILTIN_PROVIDERS,
+                "secret": secret_source(cfg, name) if p.kind in SECRET_KINDS else None,
+            }
+        )
+    roles: dict[str, Any] = {}
+    for name in ROLE_NAMES:
+        role = cfg.roles.get(name) or RoleConfig()
+        roles[name] = {
+            "enabled": role.enabled,
+            "service_tier": role.service_tier,
+            "chain": [
+                {
+                    "provider": e.provider,
+                    "model": e.model,
+                    "effort": cfg.entry_effort(role, e),
+                    "vision": cfg.entry_vision(e),
+                }
+                for e in role.chain
+            ],
+        }
+    stt = cfg.stt
+    return {
+        "providers": providers,
+        "roles": roles,
+        "stt": {
+            "engine": stt.engine,
+            "fallback": stt.fallback,
+            "provider": stt.provider,
+            "openai_model": stt.openai_model,
+        },
+    }
+
+
+def _str_list(value: Any, where: str) -> list[str]:
+    if isinstance(value, str):
+        value = [v for v in re.split(r"[,\n]", value)]
+    if not isinstance(value, list):
+        raise ValueError(f"{where} 应该是一组名字")
+    out = []
+    for v in value:
+        text = str(v).strip()
+        if len(text) > 200:
+            raise ValueError(f"{where} 里有太长的名字")
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _table(value: Any, where: str, *, strings: bool = False) -> dict[str, Any]:
+    if value in (None, ""):
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"{where} 不是合法的 JSON：{exc.msg}（第 {exc.colno} 个字符）"
+            ) from None
+    if not isinstance(value, dict):
+        raise ValueError(f'{where} 要写成 JSON 对象，例如 {{"top_p": 0.8}}')
+    if strings:
+        return {str(k): str(v) for k, v in value.items()}
+    return value
+
+
+def models_changes(
+    cfg: MentorConfig, draft: dict[str, Any]
+) -> tuple[MentorConfig, dict[str, str]]:
+    """The validated config the models page describes, and the API keys typed into it."""
+    tables: dict[str, dict[str, Any]] = {}
+    keys: dict[str, str] = {}
+    for item in draft.get("providers") or []:
+        name = str(item.get("name", "")).strip()
+        if not _NAME_RE.match(name):
+            raise ValueError(
+                f"接口名字 {name!r} 只能用英文字母、数字、- 和 _（最多 32 个）"
+            )
+        if name in tables:
+            raise ValueError(f"接口名字重复了：{name}")
+        kind = str(item.get("kind", ""))
+        if kind not in PROVIDER_KINDS:
+            raise ValueError(f"{name}：接口类型 {kind!r} 不对")
+        if name in BUILTIN_PROVIDERS and kind != cfg.providers[name].kind:
+            raise ValueError(f"{name} 是内置接口，不能改类型")
+        current = cfg.providers.get(name)
+        table = (
+            dataclasses.asdict(current)
+            if current is not None and current.kind == kind
+            else {"kind": kind}
+        )
+        label = cfg.provider_label(name)
+        for key in ("label", "base_url", "proxy", "api_key_env", "effort_style", "cli"):
+            if key in item:
+                table[key] = str(item.get(key) or "").strip()
+        if "keep_warm" in item:
+            table["keep_warm"] = bool(item["keep_warm"])
+        if "models" in item:
+            table["models"] = _str_list(item["models"], f"{label} 的模型列表")
+        if "extra_body" in item:
+            table["extra_body"] = _table(item["extra_body"], f"{label} 的额外参数")
+        if "headers" in item:
+            table["headers"] = _table(
+                item["headers"], f"{label} 的请求头", strings=True
+            )
+        if table.get("effort_style", "") not in EFFORT_STYLES:
+            raise ValueError(f"{label}：思考强度的传法不对")
+        base_url = str(table.get("base_url", ""))
+        if base_url and not re.match(r"^https?://", base_url):
+            raise ValueError(f"{label}：接口地址要以 http:// 或 https:// 开头")
+        if kind == "openai_chat" and not base_url:
+            raise ValueError(f"{label}：OpenAI 兼容接口要填接口地址")
+        tables[name] = table
+        key = str(item.get("key") or "").strip()
+        if key:
+            if kind not in SECRET_KINDS:
+                raise ValueError(f"{label} 不用 API key")
+            if kind == "openai" and not base_url and not key.startswith("sk-"):
+                raise ValueError(
+                    "OpenAI 官方的 key 一般以 sk- 开头，请检查是否复制完整"
+                )
+            keys[name] = key
+
+    kinds = {n: t["kind"] for n, t in tables.items()}
+    for n in BUILTIN_PROVIDERS:
+        kinds.setdefault(n, cfg.providers[n].kind)
+    roles: dict[str, Any] = {}
+    for role_name, role in (draft.get("roles") or {}).items():
+        if role_name not in ROLE_NAMES:
+            continue
+        chain = []
+        for i, entry in enumerate(role.get("chain") or []):
+            provider = str(entry.get("provider", "")).strip()
+            where = f"{ROLE_TEXT[role_name]}第 {i + 1} 个模型"
+            if provider not in kinds:
+                raise ValueError(f"{where}：没有接口 {provider!r}")
+            kind = kinds[provider]
+            model = str(entry.get("model") or "").strip()
+            effort = str(entry.get("effort") or "").strip()
+            if kind in HTTP_KINDS and not model:
+                raise ValueError(f"{where}：要填模型名")
+            if effort not in EFFORTS_BY_KIND[kind]:
+                raise ValueError(
+                    f"{where}：{KIND_LABELS[kind]} 不支持思考强度 {effort}"
+                )
+            out: dict[str, Any] = {
+                "provider": provider,
+                "model": model,
+                "effort": effort,
+            }
+            vision = entry.get("vision")
+            if isinstance(vision, bool) and vision != VISION_BY_KIND[kind]:
+                out["vision"] = vision
+            chain.append(out)
+        if role_name == "fast" and not chain:
+            raise ValueError("快速回答至少要有一个模型")
+        values: dict[str, Any] = {"chain": chain}
+        if role_name == "strategist" and "enabled" in role:
+            values["enabled"] = bool(role["enabled"])
+        if role_name == "fast" and "service_tier" in role:
+            values["service_tier"] = "fast" if role["service_tier"] == "fast" else ""
+        roles[role_name] = values
+
+    changes: dict[str, Any] = {"roles": roles} if roles else {}
+    stt = draft.get("stt")
+    if isinstance(stt, dict):
+        changes["stt"] = {
+            k: str(stt[k] or "").strip()
+            for k in ("engine", "fallback", "provider", "openai_model")
+            if k in stt
+        }
+    providers = tables if draft.get("providers") is not None else None
+    return merge_settings(cfg, changes, providers=providers), keys
 
 
 class EventHub:
@@ -362,7 +653,11 @@ class EngineProcess:
 
 class Controller:
     def __init__(
-        self, config_path: Path | None = None, *, shots_dir: Path | None = None
+        self,
+        config_path: Path | None = None,
+        *,
+        shots_dir: Path | None = None,
+        terminal: TerminalManager | None = None,
     ):
         self.config_path = config_path
         self.config_error = ""
@@ -374,6 +669,7 @@ class Controller:
             self.cfg = MentorConfig()
             self.config_error = str(exc)
         self.hub = EventHub()
+        self.terminal = terminal or TerminalManager()
         self.engine: EngineProcess | None = None
         self.engine_state = "stopped"  # stopped | starting | running | stopping
         self.engine_ready: dict[str, Any] = {}
@@ -389,11 +685,16 @@ class Controller:
         self.devices: dict[str, list[str]] = {"input": [], "output": []}
         self.qoder_model_list: list[str] = []
         self.sapi_voice_list: list[str] = []
+        self.agy_model_list: list[tuple[str, str]] = []
         self.last_export: str = ""
         self.shots_dir = shots_dir
         self._expected_fp = ""
         self._lock = threading.RLock()
         self._closing = False
+
+    @property
+    def config_file(self) -> Path:
+        return self.config_path or self.cfg.source_path or default_config_path()
 
     # ------------------------------------------------------------------
     # Life cycle
@@ -401,6 +702,13 @@ class Controller:
 
     def start_background(self) -> None:
         threading.Thread(target=self._load_devices, daemon=True).start()
+        threading.Thread(
+            target=self._startup, name="panel-startup", daemon=True
+        ).start()
+
+    def _startup(self) -> None:
+        if self.shots_dir is None and not self.config_error:
+            self._move_old_files()
         self.run_task("checks", self._task_checks, online=False)
         # One click: opening the panel starts the mentor (not in the screenshot self-test).
         if (
@@ -413,8 +721,30 @@ class Controller:
             except OSError as exc:
                 self._log("error", f"自动启动失败：{exc}")
 
+    def _move_old_files(self) -> None:
+        """Downloads of older versions into the tools folder; the old agy window's settings."""
+        from civ_mcp.mentor.advisor import storage
+        from civ_mcp.mentor.setup_tasks import migrate_legacy_tools
+
+        try:
+            for line in migrate_legacy_tools(self.cfg):
+                self._log("info", f"已移到工具文件夹：{line}")
+        except Exception as exc:
+            self._log("warning", f"移动旧的下载文件失败：{exc}")
+        try:
+            changes = storage.old_window_settings(
+                self.cfg.advisor, self.cfg.game.local_player
+            )
+            if changes:
+                self._save(merge_settings(self.cfg, changes))
+                self._log("info", "已沿用旧 agy 顾问窗口的设置（模型、权限、视野）")
+            storage.mark_old_window_settings_moved()
+        except Exception as exc:
+            self._log("warning", f"读取旧 agy 窗口的设置失败：{exc}")
+
     def shutdown(self) -> None:
         self._closing = True
+        self.terminal.stop()
         engine = self.engine
         if engine is not None and engine.alive:
             engine.stop(timeout=4.0)
@@ -458,10 +788,16 @@ class Controller:
             and self.settings_stamp > self.engine_settings_stamp
         )
 
+    @property
+    def engine_running(self) -> bool:
+        return self.engine is not None and self.engine.alive
+
     def engine_start(self) -> dict[str, Any]:
         with self._lock:
             if self.engine is not None and self.engine.alive:
                 return {"already": True}
+            if self.tasks.get("move_tools", {}).get("state") == "running":
+                raise RuntimeError("正在移动工具文件夹，等它完成再启动")
             self.engine_fatal = ""
             self.engine_ready = {}
             self.engine_status = {}
@@ -510,7 +846,7 @@ class Controller:
                 time.sleep(0.1)
             try:
                 self.engine_start()
-            except OSError as exc:
+            except (OSError, RuntimeError) as exc:
                 self._log("error", f"重启失败：{exc}")
 
         threading.Thread(target=go, daemon=True).start()
@@ -687,12 +1023,14 @@ class Controller:
         self._refresh_checks_soon()
         return {"path": str(path), "version": version}
 
-    def _qoder_exe(self) -> str:
+    def _qoder_exe(self, cfg: MentorConfig | None = None) -> str:
         from civ_mcp.mentor.llm.cli_backend import resolve_qoder_cli
 
-        provider = self.cfg.providers.get("qodercn")
+        cfg = cfg or self.cfg
+        provider = cfg.providers.get("qodercn")
         exe, reason = resolve_qoder_cli(
-            provider.cli if provider else "", self.cfg.data_dir / "bin"
+            provider.cli if provider else "",
+            [cfg.qoder_dir, cfg.legacy_tool_dirs["qoder"]],
         )
         if exe is None:
             raise RuntimeError(reason)
@@ -817,31 +1155,35 @@ class Controller:
                     await tts.synthesize("先把学院建在山脚下，下回合就能拿到尤里卡。")
                     times.append(round((time.perf_counter() - t0) * 1000))
                 out["tts"] = {"engine": tts.last_engine, "ms": times}
-            fast, strategist = app.build_routers(self.cfg, {}, notes)
-            if fast is not None and fast.backends:
-                progress(f"快速模型（{fast.backends[0].name}）……", 0.6)
-                req = fast.request(
-                    system_prompt("fast", "light"),
-                    [
-                        ChatMessage(
-                            "user",
-                            "文明6里学院区域的相邻加成来自哪些地形？一句话回答。",
-                        )
-                    ],
-                )
-                t0 = time.perf_counter()
-                first = None
-                async for _ in fast.stream(req):
-                    if first is None:
-                        first = round((time.perf_counter() - t0) * 1000)
-                out["fast"] = {
-                    "backend": fast.last_backend,
-                    "first_token_ms": first,
-                    "total_ms": round((time.perf_counter() - t0) * 1000),
-                }
-                await fast.aclose()
-            if strategist is not None:
-                await strategist.aclose()
+            routers = app.build_routers(self.cfg, {}, notes)
+            fast = routers.get("fast")
+            try:
+                if fast is not None and fast.backends:
+                    progress(f"快速模型（{fast.describe()[0]}）……", 0.6)
+                    req = fast.request(
+                        system_prompt("fast", "light"),
+                        [
+                            ChatMessage(
+                                "user",
+                                "文明6里学院区域的相邻加成来自哪些地形？一句话回答。",
+                            )
+                        ],
+                    )
+                    t0 = time.perf_counter()
+                    first = None
+                    async for _ in fast.stream(req):
+                        if first is None:
+                            first = round((time.perf_counter() - t0) * 1000)
+                    out["fast"] = {
+                        "backend": fast.last_backend,
+                        "first_token_ms": first,
+                        "total_ms": round((time.perf_counter() - t0) * 1000),
+                    }
+            finally:
+                for router in {
+                    id(r): r for r in routers.values() if r is not None
+                }.values():
+                    await router.aclose()
 
         asyncio.run(go())
         out["notes"] = notes
@@ -918,23 +1260,25 @@ class Controller:
     # Settings and secrets
     # ------------------------------------------------------------------
 
-    def save_settings(self, values: dict[str, Any]) -> dict[str, Any]:
-        changes = form_to_changes(values)
-        new_cfg = merge_settings(self.cfg, changes)
-        path = save_config(
-            new_cfg, self.config_path or self.cfg.source_path or default_config_path()
-        )
+    def _save(self, new_cfg: MentorConfig, *, engine_affected: bool = True) -> Path:
+        path = save_config(new_cfg, self.config_file)
         new_cfg.source_path = path
         self.cfg = new_cfg
         self.config_error = ""
-        self.settings_stamp = time.time()
+        if engine_affected:
+            self.settings_stamp = time.time()
+        self.hub.publish("state_changed")
+        return path
+
+    def save_settings(self, values: dict[str, Any]) -> dict[str, Any]:
+        changes = form_to_changes(values)
+        path = self._save(merge_settings(self.cfg, changes))
         self._log("info", f"设置已保存到 {path}")
         self._refresh_checks_soon()
-        self.hub.publish("state_changed")
         return {"path": str(path), "restart_needed": self.restart_needed}
 
     def reset_settings(self) -> dict[str, Any]:
-        path = self.config_path or self.cfg.source_path or default_config_path()
+        path = self.config_file
         if path.exists():
             backup = path.with_name(path.name + ".bak")
             path.replace(backup)
@@ -946,29 +1290,403 @@ class Controller:
         self.hub.publish("state_changed")
         return {"restart_needed": self.restart_needed}
 
-    def set_secret(self, provider: str, value: str) -> dict[str, Any]:
-        if provider not in SECRET_PROVIDERS or provider not in self.cfg.providers:
+    def _secret_provider(self, provider: str) -> Any:
+        p = self.cfg.providers.get(provider)
+        if p is None or p.kind not in SECRET_KINDS:
             raise ValueError(f"不支持的密钥：{provider}")
+        return p
+
+    def set_secret(self, provider: str, value: str) -> dict[str, Any]:
+        p = self._secret_provider(provider)
         value = value.strip()
         if not value:
             raise ValueError("没有输入内容")
-        if provider == "openai" and not value.startswith("sk-"):
+        if p.kind == "openai" and not p.base_url and not value.startswith("sk-"):
             raise ValueError("OpenAI key 一般以 sk- 开头，请检查是否复制完整")
-        set_secret(provider, value, self.cfg.providers[provider].keyring_user)
+        set_secret(provider, value, keyring_user(self.cfg, provider))
         self.settings_stamp = time.time()
-        self._log("info", f"{provider} 密钥已保存到 Windows 凭据管理器")
+        self._log(
+            "info",
+            f"{self.cfg.provider_label(provider)} 的密钥已保存到 Windows 凭据管理器",
+        )
         self._refresh_checks_soon()
         self.hub.publish("state_changed")
         return {"restart_needed": self.restart_needed}
 
     def delete_secret(self, provider: str) -> dict[str, Any]:
-        if provider not in SECRET_PROVIDERS or provider not in self.cfg.providers:
-            raise ValueError(f"不支持的密钥：{provider}")
-        removed = delete_secret(provider, self.cfg.providers[provider].keyring_user)
+        self._secret_provider(provider)
+        removed = delete_secret(provider, keyring_user(self.cfg, provider))
         self.settings_stamp = time.time()
         self._refresh_checks_soon()
         self.hub.publish("state_changed")
         return {"removed": removed, "restart_needed": self.restart_needed}
+
+    def save_models(self, draft: dict[str, Any]) -> dict[str, Any]:
+        new_cfg, keys = models_changes(self.cfg, draft)
+        for name, key in keys.items():
+            set_secret(name, key, keyring_user(new_cfg, name))
+        removed = [n for n in self.cfg.providers if n not in new_cfg.providers]
+        users_left = {keyring_user(new_cfg, n) for n in new_cfg.providers}
+        for name in removed:
+            user = keyring_user(self.cfg, name)
+            if user not in users_left:
+                try:
+                    delete_secret(name, user)
+                except Exception:
+                    pass
+        path = self._save(new_cfg)
+        self._log("info", f"模型设置已保存到 {path}")
+        self._refresh_checks_soon()
+        return {"path": str(path), "restart_needed": self.restart_needed}
+
+    def _draft(self, body: dict[str, Any]) -> tuple[MentorConfig, dict[str, str]]:
+        draft = body.get("draft")
+        if not isinstance(draft, dict):
+            return self.cfg, {}
+        return models_changes(self.cfg, draft)
+
+    def _task_list_models(
+        self, progress: Callable, cfg: MentorConfig, keys: dict[str, str], provider: str
+    ) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import agy
+        from civ_mcp.mentor.setup_tasks import list_http_models, qoder_models
+
+        p = cfg.providers.get(provider)
+        if p is None:
+            raise ValueError(f"没有这个接口：{provider}")
+        progress(f"正在读取 {cfg.provider_label(provider)} 的模型……", None)
+        if p.kind in HTTP_KINDS:
+            names = list_http_models(cfg, provider, api_key=keys.get(provider, ""))
+        elif p.kind == "qodercn":
+            names = qoder_models(
+                self._qoder_exe(cfg), cfg.data_dir / "cli-workdir" / "qodercn"
+            )
+            self.qoder_model_list = names
+        else:
+            pairs = agy.list_models(cfg)
+            self.agy_model_list = pairs
+            names = [model_id for model_id, _ in pairs]
+        return {"provider": provider, "models": names}
+
+    def _task_test_model(
+        self,
+        progress: Callable,
+        cfg: MentorConfig,
+        keys: dict[str, str],
+        provider: str,
+        model: str,
+        effort: str,
+        row: str,
+    ) -> dict[str, Any]:
+        from civ_mcp.mentor.setup_tasks import test_model
+
+        result = test_model(
+            cfg, provider, model, effort, progress, api_key=keys.get(provider, "")
+        )
+        return {**result, "row": row}
+
+    def window_prefs(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Pin the panel window and set its opacity; ``preview`` applies without saving (a slider being dragged)."""
+        panel: dict[str, Any] = {}
+        if "always_on_top" in body:
+            panel["always_on_top"] = bool(body["always_on_top"])
+        if "opacity" in body:
+            panel["opacity"] = round(max(0.3, min(1.0, float(body["opacity"]))), 2)
+        if body.get("preview"):
+            current = {**dataclasses.asdict(self.cfg.panel), **panel}
+            applied = self.apply_window_prefs(
+                current["always_on_top"], current["opacity"]
+            )
+            return {"applied": applied, **current}
+        if panel:
+            self._save(
+                merge_settings(self.cfg, {"panel": panel}), engine_affected=False
+            )
+        applied = self.apply_window_prefs()
+        return {"applied": applied, **dataclasses.asdict(self.cfg.panel)}
+
+    def apply_window_prefs(
+        self, always_on_top: bool | None = None, opacity: float | None = None
+    ) -> bool:
+        from civ_mcp.mentor.gui.app import WINDOW_TITLE
+
+        try:
+            return winutil.set_window_prefs(
+                WINDOW_TITLE,
+                always_on_top=self.cfg.panel.always_on_top
+                if always_on_top is None
+                else always_on_top,
+                opacity=self.cfg.panel.opacity if opacity is None else opacity,
+            )
+        except Exception as exc:
+            log.debug("window prefs failed: %s", exc)
+            return False
+
+    # ------------------------------------------------------------------
+    # Tools folder
+    # ------------------------------------------------------------------
+
+    def tools_state(self) -> dict[str, Any]:
+        from civ_mcp.mentor.setup_tasks import tools_summary
+
+        summary = tools_summary(self.cfg)
+        return {
+            **summary,
+            "default": str(default_tools_dir()),
+            "custom": bool(self.cfg.tools.dir.strip()),
+        }
+
+    def set_tools_dir(self, new_dir: str) -> dict[str, Any]:
+        if self.engine_running:
+            raise RuntimeError("导师正在用这些文件：先停止导师再移动")
+        raw = new_dir.strip().strip('"')
+        target = Path(raw).expanduser() if raw else default_tools_dir()
+        if not target.is_absolute():
+            raise ValueError("要写完整路径，例如 D:\\CivMentor\\tools")
+        return self.run_task("move_tools", self._task_move_tools, target=target)
+
+    def _task_move_tools(self, progress: Callable, target: Path) -> dict[str, Any]:
+        from civ_mcp.mentor.setup_tasks import move_tools
+
+        old = self.cfg.tools_dir
+        moved = move_tools(old, target, progress)
+        same_as_default = os.path.normcase(str(target.resolve())) == os.path.normcase(
+            str(default_tools_dir().resolve())
+        )
+        self._save(
+            merge_settings(
+                self.cfg, {"tools": {"dir": "" if same_as_default else str(target)}}
+            )
+        )
+        self._log(
+            "info",
+            f"工具文件夹改为 {target}"
+            + (f"（已移动：{'、'.join(moved)}）" if moved else ""),
+        )
+        self._refresh_checks_soon()
+        return {"dir": str(target), "moved": moved}
+
+    def pick_folder(self, which: str, start: str = "") -> dict[str, Any]:
+        from civ_mcp.mentor.gui.app import WINDOW_TITLE
+
+        prompts = {
+            "tools": "选择工具文件夹（语音识别模型和 Qoder 命令行放在这里）",
+            "data": "选择数据文件夹（对局归档、截图、导师设置放在这里）",
+            "logs": "选择游戏日志文件夹",
+        }
+        if which not in prompts:
+            raise ValueError(f"unknown folder {which!r}")
+        path = winutil.pick_folder(WINDOW_TITLE, prompts[which], start)
+        return {"path": path or "", "cancelled": path is None}
+
+    # ------------------------------------------------------------------
+    # The agy advisor
+    # ------------------------------------------------------------------
+
+    def advisor_state(self) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import agy
+
+        exe = agy.find_agy(self.cfg)
+        return {
+            "settings": dataclasses.asdict(self.cfg.advisor),
+            "cli": exe,
+            "terminal": dict(self.terminal.info),
+            "mcp_command": agy.mcp_server_command(self.cfg.advisor.mcp_profile),
+            "models": self.agy_model_list,
+        }
+
+    def advisor_save(
+        self, values: dict[str, Any], *, sync: bool = False
+    ) -> dict[str, Any]:
+        changes: dict[str, Any] = {}
+        for key, kind in ADVISOR_FIELDS.items():
+            if key in values:
+                changes[key] = _coerce(kind, values[key])
+        if changes.get("mcp_profile", self.cfg.advisor.mcp_profile) not in MCP_PROFILES:
+            raise ValueError("工具档位不对")
+        if changes.get("log_scope", self.cfg.advisor.log_scope) not in LOG_SCOPES:
+            raise ValueError("视野不对")
+        if changes.get("agy_mode", self.cfg.advisor.agy_mode) not in AGY_MODES:
+            raise ValueError("权限模式不对")
+        model = changes.get("agy_model", "")
+        if model and not re.match(r"^[A-Za-z0-9._:/@+-]{1,128}$", model):
+            raise ValueError(f"模型名 {model!r} 含有不允许的字符")
+        if "font_size" in changes:
+            changes["font_size"] = max(10, min(24, changes["font_size"]))
+        new = {"advisor": changes}
+        if "local_player" in values:
+            new["game"] = {"local_player": _coerce(str, values["local_player"])}
+        self._save(merge_settings(self.cfg, new), engine_affected="game" in new)
+        if sync:
+            self.run_task("agy_sync", self._task_agy_sync)
+        return {"settings": dataclasses.asdict(self.cfg.advisor)}
+
+    def _task_agy_sync(self, progress: Callable) -> str:
+        from civ_mcp.mentor.advisor import agy
+
+        progress("正在注册 civ6-mcp……", None)
+        message = agy.sync_mcp(self.cfg)
+        self._write_sync_mark()
+        self._log("info", message)
+        return message
+
+    def _sync_mark(self) -> Path:
+        return self.cfg.data_dir / "agy-workdir" / ".civ6-mcp-registered.json"
+
+    def _sync_signature(self) -> str:
+        from civ_mcp.mentor.advisor import agy
+
+        exe = agy.find_agy(self.cfg) or ""
+        return json.dumps(agy.build_mcp_add_args(self.cfg, exe)[1:], ensure_ascii=False)
+
+    def _write_sync_mark(self) -> None:
+        try:
+            mark = self._sync_mark()
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text(self._sync_signature(), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _needs_sync(self) -> bool:
+        try:
+            return (
+                self._sync_mark().read_text(encoding="utf-8") != self._sync_signature()
+            )
+        except OSError:
+            return True
+
+    def term_start(
+        self, mode: str = "agy", resume_id: str = "", cols: int = 100, rows: int = 30
+    ) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import agy
+
+        start_agy = mode == "agy" or bool(resume_id)
+        exe = agy.find_agy(self.cfg)
+        if start_agy and not exe:
+            raise RuntimeError("没有找到 agy 命令：先安装 Antigravity（组件页）")
+        argv = agy.terminal_argv(
+            self.cfg, start_agy=start_agy, resume_id=resume_id or None, agy=exe
+        )
+        if start_agy and self._needs_sync():
+            try:  # agy reads the game through civ6-mcp: register it before the first start
+                self._log("info", agy.sync_mcp(self.cfg))
+                self._write_sync_mark()
+            except Exception as exc:
+                self._log("warning", f"注册 civ6-mcp 失败（agy 照常启动）：{exc}")
+        gen = self.terminal.start(
+            argv,
+            cwd=agy.agy_workdir(self.cfg),
+            env=agy.augmented_env(exe),
+            cols=cols,
+            rows=rows,
+            mode="agy" if start_agy else "shell",
+            resume_id=resume_id,
+        )
+        return {"gen": gen}
+
+    def term_input(self, data: str) -> dict[str, Any]:
+        if not self.terminal.write(data[:20000]):
+            raise RuntimeError("终端没有在运行")
+        return {}
+
+    def _task_agy_status(self, progress: Callable) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import agy
+
+        progress("正在询问 agy……", None)
+        return agy.account_summary(self.cfg)
+
+    def _task_agy_models(self, progress: Callable) -> list[tuple[str, str]]:
+        from civ_mcp.mentor.advisor import agy
+
+        progress("正在读取 agy 的模型……", None)
+        self.agy_model_list = agy.list_models(self.cfg)
+        return self.agy_model_list
+
+    def _task_conversations(
+        self, progress: Callable, sort: str = "age"
+    ) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import agy
+
+        progress("正在读取 agy 的会话……", None)
+        return agy.list_conversations(self.cfg, sort=sort)
+
+    def _task_conv_compact(
+        self, progress: Callable, ids: list[str], delete_backups: bool
+    ) -> str:
+        from civ_mcp.mentor.advisor import agy
+
+        progress("正在压缩……", None)
+        return agy.compact_conversations(self.cfg, ids, delete_backups=delete_backups)
+
+    def _task_conv_clean(
+        self, progress: Callable, ids: list[str], older_than: str, keep_recent: int
+    ) -> str:
+        from civ_mcp.mentor.advisor import agy
+
+        progress("正在删除……", None)
+        return agy.clean_conversations(
+            self.cfg, ids, older_than=older_than, keep_recent=keep_recent
+        )
+
+    # -- matches, sources, storage -------------------------------------------
+
+    def _live_logs(self) -> Path:
+        from civ_mcp.mentor import app
+
+        return app.logs_dir(self.cfg)
+
+    def _task_matches(self, progress: Callable) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import matches
+
+        progress("正在读取对局和存档……", None)
+        return matches.matches_view(
+            self._live_logs(), player_hint=self.cfg.game.local_player
+        )
+
+    def _task_match_archive(self, progress: Callable, name: str) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import matches
+
+        progress("正在复制游戏日志……", None)
+        result = matches.archive(self._live_logs(), name)
+        self._log("info", result["message"])
+        return result
+
+    def _task_sources(self, progress: Callable) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import matches
+
+        progress("正在检查五个数据源……", None)
+        return matches.sources_status(
+            self._live_logs(), player_hint=self.cfg.game.local_player
+        )
+
+    def _task_storage(self, progress: Callable) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import storage
+
+        progress("正在统计……", None)
+        return storage.storage_overview()
+
+    def _task_storage_export(self, progress: Callable) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import storage
+
+        progress("正在打包……", None)
+        path = storage.export_backup()
+        self._log("info", f"已导出备份：{path}")
+        try:
+            winutil.open_path(path, select=True)
+        except OSError:
+            pass
+        return {"path": str(path)}
+
+    def _task_data_dir(self, progress: Callable, new_dir: str) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import storage
+
+        progress("正在复制数据……", None)
+        target, copied = storage.change_data_dir(new_dir)
+        self._log(
+            "info",
+            f"数据文件夹改为 {target}（复制了 {copied} 项，原文件夹没有删除）。重新打开控制面板后生效。",
+        )
+        return {"dir": str(target), "copied": copied}
 
     # ------------------------------------------------------------------
     # State for the page
@@ -994,16 +1712,17 @@ class Controller:
 
     def components_state(self) -> dict[str, Any]:
         from civ_mcp.mentor.checks import qoder_logged_in
-        from civ_mcp.mentor.llm.cli_backend import resolve_cli, resolve_qoder_cli
+        from civ_mcp.mentor.llm.cli_backend import resolve_agy_cli, resolve_qoder_cli
         from civ_mcp.mentor.stt.sensevoice import find_model_files
 
         model = find_model_files(self.cfg.sensevoice_dir)
         provider = self.cfg.providers.get("qodercn")
         qexe, qreason = resolve_qoder_cli(
-            provider.cli if provider else "", self.cfg.data_dir / "bin"
+            provider.cli if provider else "",
+            [self.cfg.qoder_dir, self.cfg.legacy_tool_dirs["qoder"]],
         )
         agy = self.cfg.providers.get("agy")
-        agy_exe = resolve_cli(agy.cli or agy.kind) if agy else None
+        agy_exe, agy_reason = resolve_agy_cli(agy.cli if agy else "")
         return {
             "sensevoice": {
                 "ready": model is not None,
@@ -1015,22 +1734,28 @@ class Controller:
                 "logged_in": qoder_logged_in(self.cfg),
                 "models": self.qoder_model_list,
             },
-            "agy": {"cli": agy_exe},
+            "agy": {"cli": agy_exe, "reason": agy_reason},
         }
 
     def paths(self) -> dict[str, str]:
         from civ_mcp.mentor import app
-        from civ_mcp.sources.paths import get_mods_dir
+        from civ_mcp.sources.paths import get_data_dir, get_mods_dir, get_saves_root_dir
 
+        root = get_data_dir()
         return {
             "data_dir": str(self.cfg.data_dir),
-            "config": str(
-                self.config_path or self.cfg.source_path or default_config_path()
-            ),
+            "data_root": str(root),
+            "config": str(self.config_file),
             "logs_dir": str(app.logs_dir(self.cfg)),
             "mods_dir": str(get_mods_dir()),
             "engine_log": str(self.cfg.data_dir / "engine.log"),
             "exports": str(self.cfg.data_dir / "exports"),
+            "tools": str(self.cfg.tools_dir),
+            "matches": str(root / "matches"),
+            "captures": str(root / "captures"),
+            "backups": str(root / "exports"),
+            "saves": str(get_saves_root_dir()),
+            "agy_workdir": str(self.cfg.data_dir / "agy-workdir"),
         }
 
     def state(self) -> dict[str, Any]:
@@ -1048,20 +1773,25 @@ class Controller:
                 "restart_needed": self.restart_needed,
             },
             "settings": settings_view(self.cfg),
-            "config_exists": (
-                self.config_path or self.cfg.source_path or default_config_path()
-            ).exists(),
+            "panel": dataclasses.asdict(self.cfg.panel),
+            "models": models_view(self.cfg),
+            "advisor": self.advisor_state(),
+            "tools": self.tools_state(),
+            "config_exists": self.config_file.exists(),
             "config_error": self.config_error,
-            "secrets": {p: secret_source(self.cfg, p) for p in SECRET_PROVIDERS},
             "options": {
                 "edge_voices": EDGE_VOICES,
-                "fast_presets": FAST_PRESETS,
-                "strategist_presets": STRATEGIST_PRESETS,
                 "hotkey_presets": HOTKEY_PRESETS,
                 "teaching_levels": TEACHING_LEVELS,
                 "devices": self.devices,
                 "sapi_voices": self.sapi_voice_list,
                 "qoder_models": self.qoder_model_list,
+                "kinds": [(k, KIND_LABELS[k]) for k in PROVIDER_KINDS],
+                "efforts_by_kind": {k: list(v) for k, v in EFFORTS_BY_KIND.items()},
+                "effort_labels": EFFORT_LABELS,
+                "effort_styles": [(s, EFFORT_STYLE_LABELS[s]) for s in EFFORT_STYLES],
+                "vision_by_kind": VISION_BY_KIND,
+                "provider_presets": PROVIDER_PRESETS,
             },
             "checks": self.checks,
             "checks_at": self.checks_at,
@@ -1102,6 +1832,27 @@ class Controller:
                 str(b.get("provider", "")), str(b.get("value", ""))
             ),
             "delete_secret": lambda b: self.delete_secret(str(b.get("provider", ""))),
+            "save_models": lambda b: self.save_models(dict(b.get("draft") or {})),
+            "list_models": lambda b: self.run_task(
+                "list_models",
+                self._task_list_models,
+                **dict(zip(("cfg", "keys"), self._draft(b))),
+                provider=str(b.get("provider", "")),
+            ),
+            "test_model": lambda b: self.run_task(
+                "test_model",
+                self._task_test_model,
+                **dict(zip(("cfg", "keys"), self._draft(b))),
+                provider=str(b.get("provider", "")),
+                model=str(b.get("model", "")),
+                effort=str(b.get("effort", "")),
+                row=str(b.get("row", "")),
+            ),
+            "window_prefs": lambda b: self.window_prefs(b),
+            "tools_dir": lambda b: self.set_tools_dir(str(b.get("dir", ""))),
+            "pick_folder": lambda b: self.pick_folder(
+                str(b.get("which", "")), str(b.get("start", ""))
+            ),
             "run_checks": lambda b: self.run_task(
                 "checks", self._task_checks, online=bool(b.get("online"))
             ),
@@ -1139,7 +1890,62 @@ class Controller:
                 "sapi_voices", self._task_sapi_voices
             ),
             "refresh_devices": lambda b: self._refresh_devices(),
-            "open_path": lambda b: self._open_path(str(b.get("which", ""))),
+            # the agy advisor
+            "advisor_save": lambda b: self.advisor_save(
+                dict(b.get("values") or {}), sync=bool(b.get("sync"))
+            ),
+            "agy_sync": lambda b: self.run_task("agy_sync", self._task_agy_sync),
+            "agy_status": lambda b: self.run_task("agy_status", self._task_agy_status),
+            "agy_models": lambda b: self.run_task("agy_models", self._task_agy_models),
+            "term_start": lambda b: self.term_start(
+                str(b.get("mode", "agy")),
+                str(b.get("resume_id") or ""),
+                int(b.get("cols") or 100),
+                int(b.get("rows") or 30),
+            ),
+            "term_input": lambda b: self.term_input(str(b.get("data", ""))),
+            "term_resize": lambda b: self.terminal.resize(
+                int(b.get("cols") or 100), int(b.get("rows") or 30)
+            ),
+            "term_stop": lambda b: {"stopped": self.terminal.stop()},
+            "conversations": lambda b: self.run_task(
+                "conversations",
+                self._task_conversations,
+                sort=str(b.get("sort", "age")),
+            ),
+            "conv_meta": lambda b: self._conv_meta(b),
+            "conv_compact": lambda b: self.run_task(
+                "conv_compact",
+                self._task_conv_compact,
+                ids=[str(i) for i in b.get("ids") or []],
+                delete_backups=bool(b.get("delete_backups")),
+            ),
+            "conv_clean": lambda b: self.run_task(
+                "conv_clean",
+                self._task_conv_clean,
+                ids=[str(i) for i in b.get("ids") or []],
+                older_than=str(b.get("older_than") or ""),
+                keep_recent=int(b.get("keep_recent") or 0),
+            ),
+            "matches": lambda b: self.run_task("matches", self._task_matches),
+            "context_set": lambda b: self._context_set(b),
+            "match_archive": lambda b: self.run_task(
+                "match_archive", self._task_match_archive, name=str(b.get("name") or "")
+            ),
+            "match_rename": lambda b: self._match_rename(b),
+            "match_delete": lambda b: self._match_delete(b),
+            "sources": lambda b: self.run_task("sources", self._task_sources),
+            "storage": lambda b: self.run_task("storage", self._task_storage),
+            "storage_clear": lambda b: self._storage_clear(str(b.get("bucket", ""))),
+            "storage_export": lambda b: self.run_task(
+                "storage_export", self._task_storage_export
+            ),
+            "data_dir": lambda b: self.run_task(
+                "data_dir", self._task_data_dir, new_dir=str(b.get("dir") or "")
+            ),
+            "open_path": lambda b: self._open_path(
+                str(b.get("which", "")), str(b.get("path") or "")
+            ),
             "create_shortcut": lambda b: self._create_shortcut(),
             "client_log": lambda b: self._client_log(
                 str(b.get("level", "info")), str(b.get("text", ""))
@@ -1166,6 +1972,59 @@ class Controller:
         if self.engine is not None and self.engine.alive:
             self.engine.send({"cmd": "clear_history"})
         return {"cleared": True}
+
+    def _conv_meta(self, b: dict[str, Any]) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import agy
+
+        def text(key: str) -> str | None:
+            return None if b.get(key) is None else str(b[key])
+
+        entry = agy.save_conversation_meta(
+            str(b.get("id", "")),
+            alias=text("alias"),
+            note=text("note"),
+            match_id=text("match_id"),
+            pinned=None if b.get("pinned") is None else bool(b["pinned"]),
+        )
+        return {"meta": entry}
+
+    def _context_set(self, b: dict[str, Any]) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import matches
+
+        turn = b.get("target_turn")
+        return matches.set_context(
+            self._live_logs(),
+            match_id=None if b.get("match_id") is None else str(b["match_id"]),
+            target_turn=int(turn) if turn not in (None, "") else None,
+            reset_turn=bool(b.get("reset_turn")),
+            selected_save=None
+            if b.get("selected_save") is None
+            else str(b["selected_save"]),
+        )
+
+    def _match_rename(self, b: dict[str, Any]) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import matches
+
+        notes = b.get("notes")
+        return {
+            "message": matches.rename(
+                str(b.get("id", "")),
+                str(b.get("name", "")),
+                None if notes is None else str(notes),
+            )
+        }
+
+    def _match_delete(self, b: dict[str, Any]) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import matches
+
+        return {"message": matches.delete(str(b.get("id", "")))}
+
+    def _storage_clear(self, bucket: str) -> dict[str, Any]:
+        from civ_mcp.mentor.advisor import storage
+
+        message = storage.clear_bucket(bucket)
+        self._log("info", message)
+        return {"message": message}
 
     def _uninstall_mod(self) -> dict[str, Any]:
         from civ_mcp.mentor.game import observer_mod as om
@@ -1199,12 +2058,28 @@ class Controller:
         self._load_devices()
         return {"devices": self.devices}
 
-    def _open_path(self, which: str) -> dict[str, Any]:
+    def _open_path(self, which: str, path: str = "") -> dict[str, Any]:
         paths = self.paths()
-        if which not in paths:
+        if which == "save_folder":  # a folder inside the game's save folder
+            root = Path(paths["saves"]).resolve()
+            target = Path(path).resolve()
+            if target != root and root not in target.parents:
+                raise ValueError("只能打开游戏存档文件夹里面的位置")
+        elif which in paths:
+            target = Path(paths[which])
+        else:
             raise ValueError(f"unknown path {which!r}")
-        target = Path(paths[which])
-        if which in ("exports", "data_dir", "mods_dir"):
+        if which in (
+            "exports",
+            "data_dir",
+            "data_root",
+            "mods_dir",
+            "tools",
+            "matches",
+            "captures",
+            "backups",
+            "agy_workdir",
+        ):
             target.mkdir(parents=True, exist_ok=True)
         if which == "config" and not target.exists():
             save_config(self.cfg, target)
@@ -1243,6 +2118,8 @@ class Controller:
             raise RuntimeError("screenshot mode is off")
         from civ_mcp.mentor.gui.app import WINDOW_TITLE
 
+        if not re.match(r"^[a-z0-9_-]{1,40}$", page):
+            raise ValueError("bad page name")
         path = self.shots_dir / f"{page}.png"
         ok = winutil.capture_own_window(WINDOW_TITLE, path)
         return {"saved": str(path) if ok else ""}

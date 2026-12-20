@@ -299,9 +299,12 @@ def _setup_logging(data_dir: Path, writer: EventWriter, verbose: bool = False) -
 
 
 def _backend_names(router: Any) -> list[str]:
-    return (
-        [b.name for b in getattr(router, "backends", [])] if router is not None else []
-    )
+    if router is None:
+        return []
+    describe = getattr(router, "describe", None)
+    if describe is not None:
+        return describe()
+    return [b.name for b in getattr(router, "backends", [])]
 
 
 def run_engine(
@@ -372,6 +375,11 @@ def run_engine(
         else [],
         "fast": _backend_names(parts.fast),
         "strategist": _backend_names(parts.strategist),
+        "briefing": (
+            ["同快速回答"]
+            if parts.briefing is not None and parts.briefing is parts.fast
+            else _backend_names(parts.briefing)
+        ),
         "hud": mentor.hud.inner is not None,
     }
     code = 0

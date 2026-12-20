@@ -29,6 +29,14 @@
     return node;
   }
 
+  function fmtBytes(n) {
+    if (!n) return "0";
+    if (n < 1024) return n + " B";
+    if (n < 1024 ** 2) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(1) + " MB";
+    return (n / 1024 ** 3).toFixed(2) + " GB";
+  }
+
   // ---------------------------------------------------------------- server
   async function getState() {
     const resp = await fetch("/api/state", { headers: { "X-Mentor-Token": TOKEN }, cache: "no-store" });
@@ -61,7 +69,8 @@
   async function run(name, body = {}, okText = "") {
     try {
       const result = await act(name, body);
-      if (okText) toast(okText, "ok");
+      if (result && result.already) toast("上一次还没做完，请稍等", "warn");
+      else if (okText) toast(okText, "ok");
       return result;
     } catch (err) {
       toast(err.message, "error");
@@ -93,7 +102,7 @@
     mod: ["观察 Mod", "good"], mod_stale: ["观察 Mod（暂停）", "warn"], netlog: ["联机日志", "gold"], none: ["暂无", ""],
   };
   const WINDOW = { none: "未运行", windowed: "窗口", borderless: "无边框全屏", exclusive: "独占全屏", unknown: "—" };
-  const ROLE_TEXT = { fast: "快速回答", strategist: "深度分析" };
+  const ROLE_TEXT = { fast: "快速回答", strategist: "深度分析", briefing: "回合提醒" };
   const SAY_TEXT = { briefing: "回合提醒", alert: "提醒", remark: "导师" };
   const STATUS_ICON = { ok: "✔", warn: "!", fail: "✘", info: "i" };
   const LEVEL_RANK = { debug: 0, info: 1, warning: 2, error: 3, critical: 4 };
@@ -103,11 +112,19 @@
     checks: "自检", install_mod: "安装 Mod", export_mod: "生成安装包", download_model: "下载识别模型",
     install_qoder: "安装 Qoder", qoder_status: "检查 Qoder 登录", qoder_models: "读取 Qoder 模型", tts_test: "试听",
     mic_test: "麦克风测试", bench: "延迟测试", briefing_preview: "读取对局数据", sapi_voices: "读取系统语音",
+    list_models: "读取模型列表", test_model: "测试模型", move_tools: "移动工具文件夹", agy_sync: "注册到 agy",
+    agy_status: "读取 agy 账号", agy_models: "读取 agy 模型", conversations: "读取会话", conv_compact: "压缩会话",
+    conv_clean: "清理会话", matches: "读取对局", match_archive: "归档对局", sources: "检查数据源",
+    storage: "统计存储", storage_export: "导出备份", data_dir: "更换数据文件夹",
   };
   const TASK_DONE = {
     checks: "检查完成", install_mod: "安装完成", export_mod: "安装包已生成", download_model: "下载完成",
     install_qoder: "安装完成", qoder_status: "已检查", qoder_models: "已读取", tts_test: "播放完成",
     mic_test: "测试完成", bench: "测试完成", briefing_preview: "已刷新", sapi_voices: "已读取",
+    list_models: "已读取", test_model: "测试完成", move_tools: "已移动", agy_sync: "已注册到 agy",
+    agy_status: "已查询", agy_models: "已读取", conversations: "已刷新", conv_compact: "已压缩", conv_clean: "已清理",
+    matches: "已刷新", match_archive: "已归档", sources: "已检查", storage: "已统计", storage_export: "已导出",
+    data_dir: "已复制",
   };
 
   // ---------------------------------------------------------------- state
@@ -124,6 +141,7 @@
   const handled = {};
   const logs = [];
   const hideTimers = new Map();
+  const loaded = {};
 
   async function refresh() {
     try {
@@ -156,10 +174,14 @@
     }
     fillOptions();
     if (!settingsDirty) fillSettings();
-    renderSecrets();
+    renderModelsState();
+    renderAdvisorState();
+    renderWindowPrefs();
     renderMod();
     renderComponents();
+    renderToolsDir();
     renderChecks();
+    if (!dataDirTouched) $("#data-dir").value = S.paths.data_root || "";
     for (const name of Object.keys(S.tasks)) renderTask(name, true);
     if (!logsShown) {
       logs.length = 0;
@@ -181,6 +203,17 @@
       const list = $("#log-list");
       list.scrollTop = list.scrollHeight;
     }
+    if (!S) return;
+    if (name === "advisor") onAdvisorShown();
+    if (name === "matches" && !loaded.matches) {
+      loaded.matches = true;
+      run("matches");
+      run("sources");
+    }
+    if (name === "tools" && !loaded.storage) {
+      loaded.storage = true;
+      run("storage");
+    }
   }
   for (const b of $$("#nav button")) b.addEventListener("click", () => go(b.dataset.page));
   for (const b of $$("[data-jump]")) b.addEventListener("click", () => $("#" + b.dataset.jump).scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -188,6 +221,9 @@
     const b = e.target.closest("[data-open]");
     if (b) run("open_path", { which: b.dataset.open });
   });
+  $("#link-models").addEventListener("click", () => go("models"));
+  $("#btn-goto-models").addEventListener("click", () => go("models"));
+  $("#btn-goto-advisor").addEventListener("click", () => go("advisor"));
 
   // ---------------------------------------------------------------- toasts, banners
   function toast(text, level = "info") {
@@ -206,7 +242,7 @@
     const box = $("#banners");
     box.replaceChildren();
     if (S.config_error) {
-      box.append(banner("error", "配置文件有错误，已按默认设置打开：" + S.config_error + "\n在“设置”页点保存会重写它（原文件备份为 mentor.toml.bak）。", "去设置", () => go("settings")));
+      box.append(banner("error", "配置文件有错误，已按默认设置打开：" + S.config_error + "\n在“设置”或“模型”页点保存会重写它（原文件备份为 mentor.toml.bak）。", "去设置", () => go("settings")));
     }
     if (S.engine.state === "stopped" && S.engine.fatal) {
       box.append(banner("error", S.engine.fatal, "查看日志", () => go("logs")));
@@ -270,12 +306,22 @@
       { class: "check-row " + c.status },
       el("span", { class: "check-icon" }, STATUS_ICON[c.status] || "·"),
       el("div", {}, el("div", { class: "check-title" }, c.title), c.detail && el("div", { class: "check-detail" }, c.detail)),
-      fix ? el("button", { class: "btn small" + (c.status === "fail" ? " primary" : ""), onclick: fix.run }, fix.label) : el("span"),
+      fix ? el("button", { class: "btn small" + (c.status === "fail" ? " primary" : ""), onclick: () => fix.run(c) }, fix.label) : el("span"),
     );
   }
 
+  function gotoKey(check) {
+    go("models");
+    const name = check && check.id && check.id.startsWith("key:") ? check.id.slice(4) : check && check.id === "stt_openai" ? M && M.stt.provider : "";
+    const card = (name && $(`[data-provider="${CSS.escape(name)}"]`)) || $("#sec-providers");
+    card.scrollIntoView({ block: "start" });
+    const input = card.querySelector('input[type="password"]');
+    if (input) setTimeout(() => input.focus(), 300);
+  }
+
   const FIX = {
-    set_openai_key: { label: "填写 key", run: () => { go("settings"); $("#openai-key").focus(); } },
+    set_key: { label: "填写 key", run: gotoKey },
+    set_openai_key: { label: "填写 key", run: gotoKey },
     install_qoder: { label: "安装 Qoder", run: () => { go("components"); run("install_qoder"); } },
     qoder_login: { label: "登录 Qoder", run: () => run("qoder_login", {}, "已打开 Qoder 登录窗口，在浏览器里登录后点“检查登录”") },
     download_model: { label: "下载模型", run: () => { go("components"); run("download_model"); } },
@@ -356,6 +402,7 @@
     const add = (k, v) => grid.append(el("span", { class: "k" }, k), el("span", {}, v));
     add("快速回答", (r.fast || []).join(" → ") || "没有可用的模型");
     add("深度分析", (r.strategist || []).join(" → ") || "关闭或不可用");
+    add("回合提醒", (r.briefing || []).join(" → ") || "关闭或不可用");
     add("语音识别", (r.stt || []).join(" → ") || "不可用");
     add("语音合成", (r.tts || []).join(" → ") || "不可用");
     add("麦克风 / 扬声器", (r.mic ? "麦克风已打开" : "麦克风不可用") + "，" + (r.speaker ? "扬声器已打开" : "扬声器不可用"));
@@ -507,10 +554,7 @@
 
   function fillOptions() {
     const o = S.options;
-    const custom = ["__custom", "自定义（在右边编辑）"];
-    setOptions($("#fast-preset"), [...o.fast_presets, custom]);
-    setOptions($("#strategist-preset"), [...o.strategist_presets, custom]);
-    setOptions($("#hotkey-preset"), [...o.hotkey_presets, custom]);
+    setOptions($("#hotkey-preset"), [...o.hotkey_presets, ["__custom", "自定义（在右边编辑）"]]);
     setOptions(field("coach.teaching_level"), o.teaching_levels);
     const current = (name) => (settingsDirty ? field(name).value : S.settings[name]);
     setOptions(field("tts.edge_voice"), withCurrent(o.edge_voices, current("tts.edge_voice")));
@@ -609,36 +653,10 @@
     if (!confirm("恢复全部默认设置吗？当前配置文件会备份为 mentor.toml.bak。（API key 不受影响）")) return;
     if (await run("reset_settings", {}, "已恢复默认设置")) {
       setDirty(false);
+      setModelsDirty(false);
+      modelsSig = "";
       await refresh();
     }
-  });
-
-  function renderSecrets() {
-    const source = S.secrets.openai;
-    const pill = $("#openai-key-state");
-    pill.className = "pill " + (source ? "ok" : "warn");
-    pill.textContent = source === "env" ? "来自环境变量 OPENAI_API_KEY" : source === "keyring" ? "已保存" : "未设置";
-    $("#btn-key-delete").disabled = source !== "keyring";
-  }
-  $("#btn-key-save").addEventListener("click", async () => {
-    const input = $("#openai-key");
-    const value = input.value.trim();
-    if (!value) {
-      toast("先把 key 粘贴到输入框里", "warn");
-      input.focus();
-      return;
-    }
-    const result = await run("set_secret", { provider: "openai", value });
-    if (!result) return;
-    input.value = "";
-    toast(result.restart_needed ? "OpenAI key 已保存。重启导师后生效。" : "OpenAI key 已保存", "ok");
-  });
-  $("#openai-key").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") $("#btn-key-save").click();
-  });
-  $("#btn-key-delete").addEventListener("click", async () => {
-    if (!confirm("从凭据管理器删除 OpenAI key？")) return;
-    await run("delete_secret", { provider: "openai" }, "OpenAI key 已删除");
   });
   $("#btn-refresh-devices").addEventListener("click", async () => {
     if (await run("refresh_devices", {}, "设备列表已刷新")) await refresh();
@@ -747,6 +765,1028 @@
     window.addEventListener("auxclick", block, true);
   });
 
+  // ---------------------------------------------------------------- models page
+  // M is the draft being edited; it is sent whole (with typed keys) to save, list and test.
+  let M = null;
+  let modelsDirty = false;
+  let modelsSig = "";
+  let lastTestRow = "";
+  const fetched = {}; // provider name -> model names read from the endpoint
+  const testResults = {}; // "role:index" -> result of the last test
+  const STAGES = [
+    ["fast", "快速回答", "按住说话键提问时用。要快：建议选“不思考”。"],
+    ["strategist", "深度分析", "问“怎么规划”“分析一下局势”这类问题时用，更慢但更深入。"],
+    ["briefing", "回合提醒", "轮到你时主动提醒本回合要注意的事。一个都不填 = 跟快速回答用同样的模型。"],
+  ];
+  const isHttp = (kind) => kind === "openai" || kind === "openai_chat";
+  const providerOf = (name) => M.providers.find((p) => p.name === name);
+  const kindOf = (name) => (providerOf(name) || {}).kind || "";
+  const providerLabel = (p) => p.label || p.name || "（未命名）";
+  const splitList = (text) => String(text || "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+
+  function renderModelsState() {
+    const sig = JSON.stringify(S.models);
+    if (!modelsDirty && sig !== modelsSig) {
+      modelsSig = sig;
+      loadModels();
+    }
+    if (S.options.qoder_models && S.options.qoder_models.length && !fetched.qodercn) fetched.qodercn = S.options.qoder_models;
+    if (S.advisor.models && S.advisor.models.length && !fetched.agy) fetched.agy = S.advisor.models.map((m) => m[0]);
+  }
+
+  function loadModels() {
+    M = JSON.parse(JSON.stringify(S.models));
+    for (const p of M.providers) {
+      p.key = "";
+      p.isNew = false;
+      p.modelsText = (p.models || []).join(", ");
+      p.extraText = Object.keys(p.extra_body || {}).length ? JSON.stringify(p.extra_body) : "";
+      p.headersText = Object.keys(p.headers || {}).length ? JSON.stringify(p.headers) : "";
+    }
+    for (const k of Object.keys(testResults)) delete testResults[k];
+    setModelsDirty(false);
+    setOptions($("#preset-select"), S.options.provider_presets.map((x) => [x.id, x.label]));
+    renderModelsPage();
+  }
+
+  function setModelsDirty(dirty) {
+    modelsDirty = dirty;
+    const btn = $("#btn-models-save");
+    btn.classList.toggle("dirty", dirty);
+    btn.textContent = dirty ? "保存模型设置 *" : "保存模型设置";
+  }
+  const touched = () => setModelsDirty(true);
+
+  function renderModelsPage() {
+    if (!M) return;
+    renderStages();
+    renderProviders();
+    renderStt();
+    renderDatalists();
+    syncTaskButtons();
+  }
+
+  function effortPairs(kind) {
+    const labels = S.options.effort_labels || {};
+    return (S.options.efforts_by_kind[kind] || [""]).map((e) => [e, labels[e] || e]);
+  }
+
+  function renderStages() {
+    $("#stages").replaceChildren(...STAGES.map(([role, title, hint]) => stageBlock(role, title, hint)));
+  }
+
+  function stageBlock(role, title, hint) {
+    const r = M.roles[role];
+    const head = el("div", { class: "stage-head" }, el("h3", {}, title), el("span", { class: "muted small grow" }, hint));
+    if (role === "strategist") {
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = !!r.enabled;
+      cb.addEventListener("change", () => {
+        r.enabled = cb.checked;
+        touched();
+        renderStages();
+      });
+      head.append(el("label", { class: "check small" }, cb, "启用"));
+    }
+    if (role === "fast") {
+      const sel = el("select", { class: "compact", title: "只对 OpenAI 官方接口有效" },
+        el("option", { value: "" }, "OpenAI 标准档"), el("option", { value: "fast" }, "OpenAI fast 档（首字更快，价格翻倍）"));
+      sel.value = r.service_tier || "";
+      sel.addEventListener("change", () => {
+        r.service_tier = sel.value;
+        touched();
+      });
+      head.append(sel);
+    }
+    const rows = r.chain.map((entry, i) => chainRow(role, i, entry));
+    if (!rows.length) rows.push(el("div", { class: "chain-empty muted small" }, role === "briefing" ? "（跟快速回答用同样的模型）" : "还没有模型：点下面的“添加”"));
+    const add = el("button", { class: "btn ghost small", onclick: () => addChainRow(role) }, r.chain.length ? "+ 添加备选模型" : "+ 添加模型");
+    return el("div", { class: "stage" + (role === "strategist" && !r.enabled ? " off" : "") }, head, el("div", { class: "chain" }, rows), add);
+  }
+
+  function chainRow(role, i, entry) {
+    const chain = M.roles[role].chain;
+    const kind = kindOf(entry.provider);
+    const providerSel = el("select", { class: "c-provider", title: "接口" }, M.providers.map((p) => el("option", { value: p.name }, providerLabel(p))));
+    providerSel.value = entry.provider;
+    providerSel.addEventListener("change", () => {
+      entry.provider = providerSel.value;
+      const k = kindOf(entry.provider);
+      if (!(S.options.efforts_by_kind[k] || [""]).includes(entry.effort)) entry.effort = "";
+      entry.vision = !!S.options.vision_by_kind[k];
+      if (!isHttp(k) && !(fetched[entry.provider] || []).includes(entry.model)) entry.model = "";
+      touched();
+      renderStages();
+    });
+    const model = el("input", { class: "c-model mono", list: "dl-" + entry.provider, spellcheck: "false", placeholder: isHttp(kind) ? "模型名（必填）" : "留空 = 默认模型", title: "模型：可以从下拉提示里选，也可以直接输入" });
+    model.value = entry.model || "";
+    model.addEventListener("input", () => {
+      entry.model = model.value.trim();
+      touched();
+    });
+    const effort = el("select", { class: "c-effort", title: "思考强度：越低越快" }, effortPairs(kind).map(([v, t]) => el("option", { value: v }, t)));
+    effort.value = entry.effort || "";
+    effort.addEventListener("change", () => {
+      entry.effort = effort.value;
+      touched();
+    });
+    const vision = el("input", { type: "checkbox" });
+    vision.checked = !!entry.vision;
+    vision.addEventListener("change", () => {
+      entry.vision = vision.checked;
+      touched();
+    });
+    const rowId = role + ":" + i;
+    const result = el("div", { class: "c-result", "data-row": rowId });
+    paintTestResult(result, testResults[rowId]);
+    return el("div", { class: "chain-row" },
+      el("span", { class: "idx", title: "第几个尝试" }, String(i + 1)),
+      providerSel, model, effort,
+      el("label", { class: "check small", title: "把游戏截图发给这个模型（不支持看图的模型请取消）" }, vision, "看图"),
+      el("button", { class: "btn small", "data-task-btn": "test_model", title: "用这一行的设置问一句话，看首字时间", onclick: () => testRow(role, i) }, "测试"),
+      el("button", { class: "icon-btn", title: "上移（先试）", disabled: i === 0, onclick: () => moveRow(role, i, -1) }, "↑"),
+      el("button", { class: "icon-btn", title: "下移", disabled: i === chain.length - 1, onclick: () => moveRow(role, i, 1) }, "↓"),
+      el("button", { class: "icon-btn danger", title: "删除这一行", onclick: () => {
+        chain.splice(i, 1);
+        clearTests();
+        touched();
+        renderStages();
+      } }, "✕"),
+      result);
+  }
+
+  function clearTests() {
+    for (const k of Object.keys(testResults)) delete testResults[k];
+  }
+
+  function addChainRow(role) {
+    const chain = M.roles[role].chain;
+    const last = chain[chain.length - 1];
+    const provider = last ? last.provider : (M.providers.find((p) => p.secret || p.key) || M.providers[0]).name;
+    const k = kindOf(provider);
+    chain.push({ provider, model: "", effort: role === "fast" && (S.options.efforts_by_kind[k] || []).includes("none") ? "none" : "", vision: !!S.options.vision_by_kind[k] });
+    touched();
+    renderStages();
+    const rows = $$(`#stages .stage`)[STAGES.findIndex(([r]) => r === role)].querySelectorAll(".c-model");
+    if (rows.length) rows[rows.length - 1].focus();
+  }
+
+  function moveRow(role, i, delta) {
+    const chain = M.roles[role].chain;
+    const j = i + delta;
+    if (j < 0 || j >= chain.length) return;
+    [chain[i], chain[j]] = [chain[j], chain[i]];
+    clearTests();
+    touched();
+    renderStages();
+  }
+
+  function paintTestResult(box, r) {
+    box.replaceChildren();
+    box.className = "c-result";
+    if (!r) return;
+    if (r.pending) {
+      box.classList.add("pending");
+      box.append("正在测试……");
+    } else if (r.error) {
+      box.classList.add("bad");
+      box.append("✘ " + r.error);
+    } else {
+      box.classList.add("good");
+      box.append(`✔ ${r.backend}：首字 ${r.first_s ?? "—"} 秒，全部 ${r.total_s} 秒`, r.text ? el("span", { class: "muted" }, "　“" + r.text + "”") : "");
+    }
+  }
+
+  function paintRow(rowId) {
+    const box = $(`.c-result[data-row="${rowId}"]`);
+    if (box) paintTestResult(box, testResults[rowId]);
+  }
+
+  async function testRow(role, i) {
+    const entry = M.roles[role].chain[i];
+    const rowId = role + ":" + i;
+    const previous = lastTestRow;
+    lastTestRow = rowId; // set before the call: a quick failure can arrive before the reply
+    testResults[rowId] = { pending: true };
+    paintRow(rowId);
+    const res = await run("test_model", { draft: buildDraft(), provider: entry.provider, model: entry.model || "", effort: entry.effort || "", row: rowId });
+    if (!res || res.already) {
+      if (res && res.already) lastTestRow = previous; // the earlier test is still the one running
+      delete testResults[rowId];
+      paintRow(rowId);
+    }
+  }
+
+  function renderProviders() {
+    $("#providers").replaceChildren(...M.providers.map(providerCard));
+  }
+
+  function secretPill(p) {
+    if (p.key) return el("span", { class: "pill gold" }, "新 key（保存后生效）");
+    if (p.secret === "env") return el("span", { class: "pill ok" }, "key 来自环境变量");
+    if (p.secret === "keyring") return el("span", { class: "pill ok" }, "key 已保存");
+    return el("span", { class: "pill warn" }, "没有 key");
+  }
+
+  function providerCard(p) {
+    const kindLabel = Object.fromEntries(S.options.kinds)[p.kind] || p.kind;
+    const head = el("div", { class: "provider-head" },
+      el("b", {}, providerLabel(p)),
+      el("span", { class: "pill" }, kindLabel),
+      isHttp(p.kind) ? secretPill(p) : null,
+      el("span", { class: "grow" }),
+      p.builtin ? null : el("button", { class: "btn ghost small danger-text", onclick: () => removeProvider(p) }, "删除接口"));
+    const grid = el("div", { class: "form-grid" });
+    const row = (label, input, hint) => {
+      grid.append(el("label", {}, label), input);
+      if (hint) grid.append(el("div", { class: "field-hint" }, hint));
+    };
+    const text = (key, attrs = {}) => {
+      const input = el("input", { spellcheck: "false", ...attrs });
+      input.value = p[key] || "";
+      input.addEventListener("input", () => {
+        p[key] = input.value;
+        touched();
+      });
+      return input;
+    };
+    if (p.isNew) {
+      const name = text("name", { class: "mono" });
+      let oldName = p.name;
+      name.addEventListener("change", () => {
+        p.name = name.value.trim();
+        for (const r of Object.values(M.roles)) for (const e of r.chain) if (e.provider === oldName) e.provider = p.name;
+        if (M.stt.provider === oldName) M.stt.provider = p.name;
+        if (fetched[oldName]) fetched[p.name] = fetched[oldName];
+        oldName = p.name;
+        renderModelsPage();
+      });
+      row("名字", name, "配置文件里用的名字：英文字母、数字、- 和 _");
+    }
+    const label = text("label", { placeholder: p.name });
+    label.addEventListener("change", () => {
+      renderStages();
+      renderStt();
+    });
+    row("显示名", label);
+    if (!p.builtin) {
+      const kindSel = el("select", {}, S.options.kinds.map(([v, t]) => el("option", { value: v }, t)));
+      kindSel.value = p.kind;
+      kindSel.addEventListener("change", () => {
+        p.kind = kindSel.value;
+        for (const r of Object.values(M.roles)) {
+          for (const e of r.chain) {
+            if (e.provider !== p.name) continue;
+            if (!(S.options.efforts_by_kind[p.kind] || [""]).includes(e.effort)) e.effort = "";
+            e.vision = !!S.options.vision_by_kind[p.kind];
+          }
+        }
+        touched();
+        renderModelsPage();
+      });
+      row("类型", kindSel);
+    }
+    if (isHttp(p.kind)) {
+      row("接口地址", text("base_url", { class: "mono", placeholder: p.kind === "openai" ? "留空 = OpenAI 官方" : "例如 https://api.siliconflow.cn/v1" }));
+      const key = el("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: p.secret === "keyring" ? "已保存；要换就粘贴新的 key" : "粘贴 API key" });
+      key.value = p.key || "";
+      key.addEventListener("input", () => {
+        p.key = key.value.trim();
+        touched();
+      });
+      key.addEventListener("change", () => {
+        const pill = $(`[data-provider="${CSS.escape(p.name)}"] .provider-head .pill:nth-of-type(2)`);
+        if (pill) pill.replaceWith(secretPill(p));
+      });
+      const keyRow = el("div", { class: "row-inline" }, key);
+      if (p.secret === "keyring") keyRow.append(el("button", { class: "btn ghost small", onclick: () => deleteKey(p) }, "删除已保存的 key"));
+      row("API key", keyRow, p.secret === "env" ? `正在用环境变量 ${p.api_key_env} 里的 key（它优先）` : "");
+      row("代理", text("proxy", { placeholder: "例如 http://127.0.0.1:7890；直连留空" }));
+      if (p.kind === "openai_chat") {
+        const style = el("select", {}, S.options.effort_styles.map(([v, t]) => el("option", { value: v }, t)));
+        style.value = p.effort_style || "";
+        style.addEventListener("change", () => {
+          p.effort_style = style.value;
+          touched();
+        });
+        row("思考强度怎么传", style, "不同平台开关“思考”的参数不一样；不确定就选自动。");
+      }
+    } else {
+      row("命令行", text("cli", { class: "mono", placeholder: p.kind === "qodercn" ? "留空 = 自动找 qoderclicn（组件页可安装）" : "agy" }));
+      if (p.kind === "qodercn") {
+        const warm = el("input", { type: "checkbox" });
+        warm.checked = !!p.keep_warm;
+        warm.addEventListener("change", () => {
+          p.keep_warm = warm.checked;
+          touched();
+        });
+        row("", el("label", { class: "check" }, warm, "预热：导师运行时提前开好一个进程（多占约 200 MB 内存，首字快 10 秒以上）"));
+      }
+    }
+    const models = text("modelsText", { class: "mono", placeholder: "常用模型，用逗号分开（会出现在上面的下拉提示里）" });
+    models.addEventListener("input", renderDatalists);
+    const listBtn = el("button", { class: "btn small", "data-task-btn": "list_models", onclick: () => listModels(p) }, "读取模型列表");
+    row("常用模型", el("div", { class: "row-inline" }, models, listBtn));
+    grid.append(el("span"), el("div", { class: "model-chips", "data-chips": p.name }));
+    const card = el("div", { class: "provider", "data-provider": p.name }, head, grid);
+    if (isHttp(p.kind)) {
+      const adv = el("div", { class: "form-grid" });
+      const area = (key, placeholder) => {
+        const t = el("textarea", { class: "mono", rows: 2, spellcheck: "false", placeholder });
+        t.value = p[key] || "";
+        t.addEventListener("input", () => {
+          p[key] = t.value;
+          touched();
+        });
+        return t;
+      };
+      adv.append(
+        el("label", {}, "额外参数"), area("extraText", '每次请求都带上的参数（JSON），例如 {"top_p": 0.8}'),
+        el("label", {}, "请求头"), area("headersText", '额外的请求头（JSON），例如 {"X-Title": "civ6"}'),
+        el("label", {}, "key 环境变量"), (() => {
+          const i = text("api_key_env", { class: "mono", placeholder: "可选：从这个环境变量读 key，例如 SILICONFLOW_API_KEY" });
+          return i;
+        })(),
+      );
+      card.append(el("details", { class: "adv" }, el("summary", {}, "高级"), adv));
+    }
+    paintChips(card.querySelector(".model-chips"), p);
+    return card;
+  }
+
+  function paintChips(box, p) {
+    if (!box) return;
+    const names = fetched[p.name] || [];
+    box.replaceChildren();
+    if (!names.length) return;
+    const have = new Set(splitList(p.modelsText));
+    box.append(
+      el("div", { class: "muted small" }, `读到 ${names.length} 个模型。点一个加进“常用模型”（各阶段的下拉提示里会有它）：`),
+      el("div", { class: "chips" }, names.slice(0, 400).map((n) => el("span", {
+        class: "chip" + (have.has(n) ? " on" : ""),
+        onclick: () => {
+          const list = splitList(p.modelsText);
+          const at = list.indexOf(n);
+          if (at >= 0) list.splice(at, 1);
+          else list.push(n);
+          p.modelsText = list.join(", ");
+          touched();
+          const input = $(`[data-provider="${CSS.escape(p.name)}"] .form-grid input.mono[placeholder^="常用模型"]`);
+          if (input) input.value = p.modelsText;
+          paintChips(box, p);
+          renderDatalists();
+        },
+      }, n))),
+    );
+  }
+
+  function renderDatalists() {
+    if (!M) return;
+    $("#model-lists").replaceChildren(...M.providers.map((p) => {
+      const names = [...new Set([...splitList(p.modelsText), ...(fetched[p.name] || [])])];
+      return el("datalist", { id: "dl-" + p.name }, names.map((n) => el("option", { value: n })));
+    }));
+  }
+
+  function renderStt() {
+    const st = M.stt;
+    const http = M.providers.filter((p) => isHttp(p.kind));
+    setOptions($("#stt-provider"), http.map((p) => [p.name, providerLabel(p)]));
+    $("#stt-engine").value = st.engine;
+    $("#stt-fallback").value = st.fallback;
+    $("#stt-provider").value = st.provider;
+    $("#stt-model").value = st.openai_model || "";
+  }
+  for (const [id, key] of [["#stt-engine", "engine"], ["#stt-fallback", "fallback"], ["#stt-provider", "provider"], ["#stt-model", "openai_model"]]) {
+    $(id).addEventListener(id === "#stt-model" ? "input" : "change", () => {
+      M.stt[key] = $(id).value.trim();
+      touched();
+    });
+  }
+
+  function buildDraft() {
+    return {
+      providers: M.providers.map((p) => ({
+        name: (p.name || "").trim(),
+        kind: p.kind,
+        label: p.label || "",
+        base_url: (p.base_url || "").trim(),
+        proxy: (p.proxy || "").trim(),
+        api_key_env: (p.api_key_env || "").trim(),
+        effort_style: p.effort_style || "",
+        cli: (p.cli || "").trim(),
+        keep_warm: !!p.keep_warm,
+        models: p.modelsText || "",
+        extra_body: p.extraText || "",
+        headers: p.headersText || "",
+        key: p.key || "",
+      })),
+      roles: Object.fromEntries(Object.entries(M.roles).map(([name, r]) => [name, {
+        enabled: !!r.enabled,
+        service_tier: r.service_tier || "",
+        chain: r.chain.map((e) => ({ provider: e.provider, model: e.model || "", effort: e.effort || "", vision: !!e.vision })),
+      }])),
+      stt: { ...M.stt },
+    };
+  }
+
+  function addProvider() {
+    const preset = S.options.provider_presets.find((x) => x.id === $("#preset-select").value) || S.options.provider_presets[S.options.provider_presets.length - 1];
+    let name = preset.id;
+    for (let n = 2; providerOf(name); n++) name = preset.id + "-" + n;
+    M.providers.push({
+      name, kind: "openai_chat", label: preset.id === "custom" ? "" : preset.label, base_url: preset.base_url || "", proxy: "",
+      api_key_env: "", effort_style: preset.effort_style || "", models: [], extra_body: {}, headers: {}, cli: "", keep_warm: true,
+      builtin: false, secret: null, key: "", isNew: true, modelsText: (preset.models || []).join(", "), extraText: "", headersText: "",
+    });
+    touched();
+    renderModelsPage();
+    const card = $(`[data-provider="${CSS.escape(name)}"]`);
+    card.scrollIntoView({ block: "center" });
+    const input = card.querySelector(preset.id === "custom" ? "input" : 'input[type="password"]');
+    if (input) input.focus();
+  }
+  $("#btn-add-provider").addEventListener("click", addProvider);
+
+  function removeProvider(p) {
+    const uses = Object.values(M.roles).reduce((n, r) => n + r.chain.filter((e) => e.provider === p.name).length, 0);
+    const text = `删除接口“${providerLabel(p)}”？` + (uses ? `\n各阶段里用到它的 ${uses} 行会一起删掉。` : "") + (p.secret === "keyring" ? "\n保存的 key 也会在保存时删除。" : "");
+    if (!confirm(text)) return;
+    M.providers = M.providers.filter((x) => x !== p);
+    for (const r of Object.values(M.roles)) r.chain = r.chain.filter((e) => e.provider !== p.name);
+    if (M.stt.provider === p.name) M.stt.provider = "openai";
+    clearTests();
+    touched();
+    renderModelsPage();
+  }
+
+  async function deleteKey(p) {
+    if (!confirm(`从 Windows 凭据管理器删除“${providerLabel(p)}”的 key？`)) return;
+    if (await run("delete_secret", { provider: p.name }, "key 已删除")) {
+      p.secret = null;
+      renderProviders();
+    }
+  }
+
+  async function listModels(p) {
+    await run("list_models", { draft: buildDraft(), provider: p.name });
+  }
+
+  $("#btn-models-save").addEventListener("click", async () => {
+    const result = await run("save_models", { draft: buildDraft() });
+    if (!result) return;
+    setModelsDirty(false);
+    modelsSig = "";
+    toast(result.restart_needed ? "模型设置已保存。导师正在运行，点左边“立即重启”后生效。" : "模型设置已保存", "ok");
+    await refresh();
+  });
+  $("#btn-models-revert").addEventListener("click", () => {
+    if (modelsDirty && !confirm("放弃还没保存的改动（包括刚填的 key）？")) return;
+    loadModels();
+  });
+
+  // ---------------------------------------------------------------- window pin and opacity
+  let opacityDragging = false;
+  function renderWindowPrefs() {
+    $("#pin-window").checked = !!S.panel.always_on_top;
+    if (!opacityDragging) {
+      $("#window-opacity").value = S.panel.opacity;
+      $("#window-opacity-out").textContent = Math.round(S.panel.opacity * 100) + "%";
+    }
+  }
+  $("#pin-window").addEventListener("change", () => run("window_prefs", { always_on_top: $("#pin-window").checked }));
+  let opacityTimer = null;
+  $("#window-opacity").addEventListener("input", () => {
+    opacityDragging = true;
+    const v = parseFloat($("#window-opacity").value);
+    $("#window-opacity-out").textContent = Math.round(v * 100) + "%";
+    clearTimeout(opacityTimer);
+    opacityTimer = setTimeout(() => act("window_prefs", { opacity: v, preview: true }).catch(() => {}), 60);
+  });
+  $("#window-opacity").addEventListener("change", async () => {
+    clearTimeout(opacityTimer);
+    await run("window_prefs", { opacity: parseFloat($("#window-opacity").value) });
+    opacityDragging = false;
+  });
+
+  // ---------------------------------------------------------------- agy advisor: terminal
+  let term = null;
+  let fitAddon = null;
+  let termGen = -1;
+  let termRunning = false;
+  let termMode = "";
+  let firstReplay = true;
+  let termStarting = false;
+  let inputBuf = "";
+  let inputBusy = false;
+  const TERM_HINT = "\x1b[90m点上面的“启动 agy”开始。agy 会通过 civ6-mcp 读取你的对局；“只开终端”只打开一个 PowerShell。\x1b[0m\r\n";
+  const QUICK = [
+    ["briefing", "全局局势与 3 条建议"],
+    ["调用 civ6 的 inspect_save_file 解包最新 .Civ6Save 存档，并结合 get_log_telemetry(category='builds') 逐城检查我所有城市的建造队列与改进建议。", "解包存档 · 逐城队列"],
+    ["先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='units') 获取精确城市/科技/兵力账本，再调用 capture_game_screen(region='full') 结合画面地形与阵型给出本回合具体战术操作。", "账本 + 截屏看地形"],
+    ["调用 civ6 的 get_log_telemetry 依次查看 category='research'、'envoys' 和 'combat'，给我科技/市政/政策卡排期、城邦使者与战线建议。", "科技政策 · 使者 · 战况"],
+    ["/usage", "查看额度 /usage"],
+  ];
+
+  function onAdvisorShown() {
+    if (!S.advisor.cli) scheduleRefresh(); // installed since the panel opened?
+    initTerminal();
+    setTimeout(fitNow, 60);
+    if (!loaded.conversations && S.advisor.cli && !SHOTS) {
+      loaded.conversations = true;
+      run("conversations", { sort: $("#conv-sort").value });
+    }
+  }
+
+  function initTerminal() {
+    if (term) return;
+    if (!window.Terminal || !window.FitAddon) {
+      $("#terminal").replaceChildren(el("div", { class: "muted", style: "padding:12px" }, "终端组件没有加载（xterm.js）。"));
+      return;
+    }
+    term = new window.Terminal({
+      cursorBlink: true,
+      fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei Mono", "Microsoft YaHei UI", monospace',
+      fontSize: S.advisor.settings.font_size || 13,
+      lineHeight: 1.18,
+      scrollback: 5000,
+      allowProposedApi: true,
+      theme: {
+        background: "#0b0f16", foreground: "#e4ecf5", cursor: "#d8b262", selectionBackground: "rgba(216, 178, 98, 0.30)",
+        black: "#151c27", red: "#e06c75", green: "#52d18c", yellow: "#e5c07b", blue: "#61afef", magenta: "#c678dd", cyan: "#56b6c2", white: "#d5dde8",
+      },
+    });
+    fitAddon = new window.FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open($("#terminal"));
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      if (ev.ctrlKey && ev.code === "KeyC" && term.hasSelection()) {
+        copySelection();
+        return false;
+      }
+      if (ev.ctrlKey && ev.shiftKey && ev.code === "KeyV") {
+        pasteClipboard();
+        return false;
+      }
+      return true;
+    });
+    $("#terminal").addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (term.hasSelection()) copySelection();
+      else pasteClipboard();
+    });
+    term.onData(sendInput);
+    new ResizeObserver(() => scheduleFit()).observe($("#terminal"));
+    fitNow();
+    connectTerm();
+  }
+
+  function copySelection() {
+    const text = term.getSelection();
+    term.clearSelection();
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => toast("已复制", "ok")).catch(() => toast("复制失败：请用 Ctrl+C", "warn"));
+  }
+
+  function pasteClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      toast("这里不能直接读剪贴板：请按 Ctrl+V 粘贴", "warn");
+      return;
+    }
+    navigator.clipboard.readText().then((t) => t && sendInput(t)).catch(() => toast("读不到剪贴板：请按 Ctrl+V 粘贴", "warn"));
+  }
+
+  let fitTimer = null;
+  function scheduleFit() {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(fitNow, 120);
+  }
+
+  function fitNow() {
+    if (!term || !fitAddon || page !== "advisor") return;
+    const before = term.cols + "x" + term.rows;
+    try {
+      fitAddon.fit();
+    } catch (err) {
+      return;
+    }
+    if (termRunning && term.cols + "x" + term.rows !== before) act("term_resize", { cols: term.cols, rows: term.rows }).catch(() => {});
+  }
+
+  function connectTerm() {
+    const es = new EventSource("/api/term?token=" + encodeURIComponent(TOKEN));
+    es.onmessage = (m) => {
+      let msg;
+      try {
+        msg = JSON.parse(m.data);
+      } catch (err) {
+        return;
+      }
+      try {
+        termMessage(msg);
+      } catch (err) {
+        reportError("term " + msg.type + ": " + err.message);
+      }
+    };
+  }
+
+  function termMessage(msg) {
+    switch (msg.type) {
+      case "replay":
+        termGen = msg.gen;
+        term.reset();
+        if (msg.data) term.write(msg.data);
+        setTermRunning(!!msg.running, S.advisor.terminal.mode);
+        if (!msg.data && !msg.running) term.write(TERM_HINT);
+        if (firstReplay) {
+          firstReplay = false;
+          if (!msg.running && S.advisor.settings.auto_launch && S.advisor.cli && !SHOTS) startTerm("agy");
+        }
+        break;
+      case "reset":
+        termGen = msg.gen;
+        term.reset();
+        setTermRunning(true, termMode);
+        break;
+      case "output":
+        if (msg.gen === termGen) term.write(msg.data);
+        break;
+      case "exit":
+        if (msg.gen === termGen) {
+          term.write(msg.text || "");
+          setTermRunning(false);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  function setTermRunning(running, mode) {
+    termRunning = running;
+    if (mode !== undefined) termMode = mode || termMode;
+    $("#term-dot").className = "dot " + (termStarting ? "starting" : running ? "running" : "");
+    $("#term-label").textContent = termStarting ? "正在启动……" : running ? (termMode === "agy" ? "agy 运行中" : "终端运行中") : "终端未启动";
+    $("#btn-term-stop").disabled = !running;
+    $("#btn-term-agy").textContent = running && termMode === "agy" ? "重新启动 agy" : "启动 agy";
+  }
+
+  async function startTerm(mode, resumeId = "") {
+    initTerminal();
+    if (!term) return;
+    if (mode === "agy" && !S.advisor.cli) {
+      toast("没有找到 agy：先安装 Antigravity 并登录一次", "warn");
+      return;
+    }
+    fitNow();
+    termStarting = true;
+    termMode = mode;
+    setTermRunning(termRunning);
+    const r = await run("term_start", { mode, resume_id: resumeId, cols: term.cols, rows: term.rows });
+    termStarting = false;
+    setTermRunning(!!r || termRunning, mode);
+    if (r) term.focus();
+  }
+
+  function sendInput(data) {
+    if (!termRunning) return;
+    inputBuf += data;
+    if (!inputBusy) flushInput();
+  }
+
+  async function flushInput() {
+    inputBusy = true;
+    while (inputBuf) {
+      const data = inputBuf.slice(0, 4000);
+      inputBuf = inputBuf.slice(4000);
+      try {
+        await act("term_input", { data });
+      } catch (err) {
+        inputBuf = "";
+        toast(err.message, "error");
+        break;
+      }
+    }
+    inputBusy = false;
+  }
+
+  function quickPrompt(prompt) {
+    if (!termRunning || termMode !== "agy") {
+      toast("先点“启动 agy”", "warn");
+      return;
+    }
+    let text = prompt;
+    if (prompt === "briefing") {
+      const extra = [];
+      if (matchCtx.match_id && matchCtx.match_id !== "live") extra.push("归档对局 " + matchCtx.match_id);
+      if (matchCtx.target_turn) extra.push(`第 ${matchCtx.target_turn} 回合（时间轴）`);
+      text = extra.length
+        ? `先调用 civ6 的 get_mp_advisor_briefing 和 get_log_telemetry(category='research') 获取【${extra.join(" · ")}】的全量量化账本（不要凭猜测），给出 3 条最关键的策略建议。`
+        : "先调用 civ6 的 get_mp_advisor_briefing（融合最新 .Civ6Save 存档解包、全部城市队列、科技市政政策与原生日志），分析我当前回合局势并给出 3 条最优先的具体建议。";
+    }
+    sendInput(text + "\r");
+    term.focus();
+  }
+
+  $("#quick-prompts").replaceChildren(...QUICK.map(([prompt, label]) => el("button", { class: "btn small ghost", title: prompt === "briefing" ? "按“对局”页选的对局和回合来分析" : prompt, onclick: () => quickPrompt(prompt) }, label)));
+  $("#btn-term-agy").addEventListener("click", () => startTerm("agy"));
+  $("#btn-term-shell").addEventListener("click", () => startTerm("shell"));
+  $("#btn-term-stop").addEventListener("click", async () => {
+    if (await run("term_stop")) setTermRunning(false);
+  });
+  async function setFont(delta) {
+    if (!term) return;
+    const size = Math.max(10, Math.min(24, (term.options.fontSize || 13) + delta));
+    term.options.fontSize = size;
+    fitNow();
+    await act("advisor_save", { values: { font_size: size } }).catch(() => {});
+  }
+  $("#btn-font-minus").addEventListener("click", () => setFont(-1));
+  $("#btn-font-plus").addEventListener("click", () => setFont(1));
+
+  // ---------------------------------------------------------------- agy advisor: settings, account, conversations
+  let advDirty = false;
+  let advSig = "";
+  let convs = [];
+  const selectedConvs = new Set();
+  let matchCtx = { match_id: "live", target_turn: null };
+
+  function renderAdvisorState() {
+    const a = S.advisor;
+    setOptions($('[data-adv="agy_effort"]'), effortPairs("agy"));
+    const sig = JSON.stringify([a.settings, S.settings["game.local_player"]]);
+    if (!advDirty && sig !== advSig) {
+      advSig = sig;
+      for (const input of $$("[data-adv]")) {
+        const key = input.dataset.adv;
+        const value = key === "local_player" ? S.settings["game.local_player"] : a.settings[key];
+        if (input.type === "checkbox") input.checked = !!value;
+        else input.value = value ?? "";
+      }
+    }
+    $("#agy-cli-adv").textContent = a.cli || "没有找到";
+    $("#agy-mcp-cmd").textContent = (a.mcp_command || []).map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
+    $("#agy-missing").classList.toggle("hidden", !!a.cli);
+    $("#btn-term-agy").disabled = !a.cli;
+    for (const id of ["#btn-agy-status", "#btn-agy-models", "#btn-conv-refresh", "#btn-conv-compact", "#btn-conv-delete", "#btn-conv-clean"]) {
+      if (!a.cli) $(id).disabled = true;
+    }
+    $("#dl-agy-models").replaceChildren(...(a.models || []).map(([id, label]) => el("option", { value: id }, label)));
+    if (term && !termStarting) setTermRunning(termRunning);
+  }
+
+  function setAdvDirty(dirty) {
+    advDirty = dirty;
+    const btn = $("#btn-advisor-save");
+    btn.classList.toggle("dirty", dirty);
+    btn.textContent = dirty ? "保存并注册 *" : "保存并注册";
+  }
+  for (const input of $$("[data-adv]")) {
+    input.addEventListener("input", () => setAdvDirty(true));
+    input.addEventListener("change", () => setAdvDirty(true));
+  }
+  $("#btn-advisor-save").addEventListener("click", async () => {
+    const values = {};
+    for (const input of $$("[data-adv]")) values[input.dataset.adv] = input.type === "checkbox" ? input.checked : input.value.trim();
+    const r = await run("advisor_save", { values, sync: !!S.advisor.cli });
+    if (!r) return;
+    setAdvDirty(false);
+    advSig = "";
+    toast(S.advisor.cli ? "已保存，正在把 civ6-mcp 注册到 agy……" : "已保存。装好 agy 后启动时会自动注册。", "ok");
+    if (termRunning && termMode === "agy") toast("正在运行的 agy 还在用旧设置：点“结束”再“启动 agy”", "warn");
+  });
+  $("#btn-agy-status").addEventListener("click", () => run("agy_status"));
+  $("#btn-agy-models").addEventListener("click", () => run("agy_models"));
+
+  function renderAccount(r) {
+    if (!r) return;
+    $("#agy-account").textContent = r.account || "—";
+    $("#agy-usage").replaceChildren(...(r.usage || []).map((u) => el("li", {}, u)));
+  }
+
+  function matchName(id) {
+    if (!id || id === "live") return "实时对局";
+    const m = matchData && matchData.archived.find((x) => x.match_id === id);
+    return m ? m.name : id;
+  }
+
+  let convTotals = { total_count: 0, total_size: "0" };
+  function renderConversations(r) {
+    if (r) {
+      convs = r.conversations || [];
+      convTotals = { total_count: r.total_count, total_size: r.total_size };
+    }
+    $("#conv-summary").textContent = `共 ${convTotals.total_count} 个会话，占用 ${convTotals.total_size}。“继续”会在上面的终端里接着聊。`;
+    const list = $("#conv-list");
+    list.replaceChildren(...convs.map(convRow));
+    if (!convs.length) list.append(el("div", { class: "muted small", style: "padding:8px 0" }, "还没有会话"));
+  }
+
+  function convRow(c) {
+    const cb = el("input", { type: "checkbox", title: "选中" });
+    cb.checked = selectedConvs.has(c.id);
+    cb.addEventListener("change", () => (cb.checked ? selectedConvs.add(c.id) : selectedConvs.delete(c.id)));
+    const info = [c.modified, c.size, c.alias ? c.title : "", c.match_id ? "对局：" + matchName(c.match_id) : ""].filter(Boolean).join(" · ");
+    return el("div", { class: "conv-row" + (c.pinned ? " pinned" : "") },
+      cb,
+      el("button", { class: "icon-btn star" + (c.pinned ? " on" : ""), title: c.pinned ? "取消置顶" : "置顶", onclick: () => convMeta(c, { pinned: !c.pinned }) }, c.pinned ? "★" : "☆"),
+      el("div", { class: "conv-main" },
+        el("div", { class: "conv-title" }, c.alias || c.title),
+        el("div", { class: "muted small" }, info),
+        c.note && el("div", { class: "conv-note small" }, c.note)),
+      el("button", { class: "btn small primary", disabled: !S.advisor.cli, onclick: () => startTerm("agy", c.id) }, "继续"),
+      el("button", { class: "btn small ghost", onclick: () => editConv(c) }, "备注"),
+      el("button", { class: "btn small ghost", title: "关联到“对局”页现在选的对局", onclick: () => convMeta(c, { match_id: matchCtx.match_id || "live" }) }, "关联对局"));
+  }
+
+  async function convMeta(c, values) {
+    const r = await run("conv_meta", { id: c.id, ...values });
+    if (!r) return;
+    Object.assign(c, values);
+    convs.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    renderConversations(null);
+  }
+
+  function editConv(c) {
+    const alias = prompt("给这个会话起个名字（留空 = 用 agy 的标题）：", c.alias || "");
+    if (alias === null) return;
+    const note = prompt("备注（可选）：", c.note || "");
+    if (note === null) return;
+    convMeta(c, { alias, note });
+  }
+
+  $("#btn-conv-refresh").addEventListener("click", () => run("conversations", { sort: $("#conv-sort").value }));
+  $("#conv-sort").addEventListener("change", () => run("conversations", { sort: $("#conv-sort").value }));
+  $("#btn-conv-compact").addEventListener("click", () => {
+    const ids = [...selectedConvs];
+    if (!ids.length) return toast("先勾选要压缩的会话", "warn");
+    run("conv_compact", { ids, delete_backups: false });
+  });
+  $("#btn-conv-delete").addEventListener("click", () => {
+    const ids = [...selectedConvs];
+    if (!ids.length) return toast("先勾选要删除的会话", "warn");
+    if (!confirm(`删除选中的 ${ids.length} 个会话？删除后不能恢复。`)) return;
+    run("conv_clean", { ids });
+  });
+  $("#btn-conv-clean").addEventListener("click", () => {
+    const older = $("#conv-older").value.trim();
+    const keep = parseInt($("#conv-keep").value || "0", 10) || 0;
+    if (!older && !keep) return toast("填一个条件：多久以前（例如 7d），或保留最近几个", "warn");
+    if (!confirm(`删除${older ? " " + older + " 以前的" : ""}会话${keep ? "，至少保留最近 " + keep + " 个" : ""}？删除后不能恢复。`)) return;
+    run("conv_clean", { ids: [], older_than: older, keep_recent: keep });
+  });
+
+  // ---------------------------------------------------------------- matches
+  let matchData = null;
+  let matchTurns = [];
+  const SOURCE_NAMES = { logs: "联机日志", saves: "存档", observer: "观察 Mod / 游戏日志", screen: "游戏画面", tuner: "FireTuner" };
+
+  function renderMatches(r) {
+    if (!r) return;
+    matchData = r;
+    matchCtx = r.context || matchCtx;
+    matchTurns = r.turns || [];
+    const live = r.live || {};
+    const liveLabel = "实时对局" + (live.available ? `（第 ${live.latest_turn} 回合${live.lobby_mode ? " · " + live.lobby_mode : ""}）` : "（还没有找到联机日志）");
+    setOptions($("#ctx-match"), [["live", liveLabel], ...(r.archived || []).map((m) => [m.match_id, `${m.name}（第 ${m.min_turn ?? "?"}–${m.max_turn ?? "?"} 回合）`])]);
+    $("#ctx-match").value = matchCtx.match_id;
+    renderTurnSlider();
+    const list = $("#match-list");
+    list.replaceChildren(...(r.archived || []).map(matchRow));
+    if (!(r.archived || []).length) list.append(el("div", { class: "muted small", style: "padding:6px 0" }, "还没有归档的对局"));
+    renderSaves(r.save_groups || []);
+  }
+
+  function matchRow(m) {
+    const info = [`第 ${m.min_turn ?? "?"}–${m.max_turn ?? "?"} 回合`, m.role, (m.humans || []).join("、"), m.created_at, fmtBytes(m.size_bytes)].filter(Boolean).join(" · ");
+    const active = m.match_id === matchCtx.match_id;
+    return el("div", { class: "match-row" + (active ? " active" : "") },
+      el("div", { class: "grow" }, el("b", {}, m.name, active ? el("span", { class: "pill ok", style: "margin-left:8px" }, "agy 正在看") : ""), el("div", { class: "muted small" }, info), m.notes && el("div", { class: "small" }, m.notes)),
+      el("button", { class: "btn small", disabled: active, onclick: () => setContext({ match_id: m.match_id, reset_turn: true }) }, "分析这一局"),
+      el("button", { class: "btn small ghost", onclick: () => renameMatch(m) }, "改名"),
+      el("button", { class: "btn small ghost danger-text", onclick: () => deleteMatch(m) }, "删除"));
+  }
+
+  function renderTurnSlider() {
+    const slider = $("#ctx-turn");
+    const turns = matchTurns;
+    const out = $("#ctx-turn-out");
+    if (!turns.length) {
+      slider.disabled = true;
+      out.textContent = "没有回合数据";
+      return;
+    }
+    slider.disabled = turns.length < 2;
+    slider.min = 0;
+    slider.max = turns.length - 1;
+    let idx = turns.length - 1;
+    if (matchCtx.target_turn != null) {
+      idx = 0;
+      turns.forEach((t, i) => {
+        if (t <= matchCtx.target_turn) idx = i;
+      });
+    }
+    slider.value = idx;
+    out.textContent = matchCtx.target_turn == null ? `最新（第 ${turns[turns.length - 1]} 回合）` : `第 ${turns[idx]} 回合`;
+  }
+
+  async function setContext(body) {
+    const r = await run("context_set", body);
+    if (!r) return;
+    matchCtx = r.context;
+    matchTurns = r.turns || [];
+    $("#ctx-match").value = matchCtx.match_id;
+    renderTurnSlider();
+    if (matchData) {
+      matchData.context = matchCtx;
+      $("#match-list").replaceChildren(...(matchData.archived || []).map(matchRow));
+    }
+    toast(`agy 现在分析：${matchName(matchCtx.match_id)}${matchCtx.target_turn ? "，第 " + matchCtx.target_turn + " 回合" : "，最新回合"}`, "ok");
+  }
+
+  $("#ctx-match").addEventListener("change", () => setContext({ match_id: $("#ctx-match").value, reset_turn: true }));
+  $("#ctx-turn").addEventListener("input", () => {
+    const i = parseInt($("#ctx-turn").value, 10);
+    $("#ctx-turn-out").textContent = i === matchTurns.length - 1 ? `最新（第 ${matchTurns[i]} 回合）` : `第 ${matchTurns[i]} 回合`;
+  });
+  $("#ctx-turn").addEventListener("change", () => {
+    const i = parseInt($("#ctx-turn").value, 10);
+    setContext(i >= matchTurns.length - 1 ? { reset_turn: true } : { target_turn: matchTurns[i] });
+  });
+  $("#btn-ctx-latest").addEventListener("click", () => setContext({ reset_turn: true }));
+  $("#btn-matches-refresh").addEventListener("click", () => {
+    run("matches");
+    run("sources");
+  });
+  $("#btn-sources").addEventListener("click", () => run("sources"));
+  $("#btn-archive").addEventListener("click", () => run("match_archive", { name: $("#archive-name").value.trim() }));
+
+  async function renameMatch(m) {
+    const name = prompt("新的名字：", m.name);
+    if (name === null || !name.trim()) return;
+    const notes = prompt("备注（可选）：", m.notes || "");
+    if (notes === null) return;
+    if (await run("match_rename", { id: m.match_id, name: name.trim(), notes }, "已改名")) run("matches");
+  }
+
+  async function deleteMatch(m) {
+    if (!confirm(`删除归档“${m.name}”？只删除归档的副本，游戏存档不受影响。`)) return;
+    if (await run("match_delete", { id: m.match_id }, "已删除")) run("matches");
+  }
+
+  function renderSources(r) {
+    if (!r) return;
+    const src = r.sources || {};
+    $("#sources").replaceChildren(...Object.entries(SOURCE_NAMES).map(([key, name]) => {
+      const s = src[key] || {};
+      return el("div", { class: "source-row" },
+        el("span", { class: "dot " + (s.online ? "running" : s.partial ? "partial" : "") }),
+        el("b", {}, name),
+        el("span", { class: "muted" }, s.detail || ""));
+    }));
+    const humans = r.humans || [];
+    const me = S.settings["game.local_player"] || "";
+    const box = $("#humans");
+    box.replaceChildren();
+    if (!humans.length) return;
+    box.append(
+      el("div", { class: "small muted" }, "你是哪一位？点一下告诉导师和 agy（" + (me ? "现在设的是 " + me : "现在是自动识别" + (r.local_player ? "：" + r.local_player : "")) + "）："),
+      el("div", { class: "chips" },
+        humans.map((h) => el("span", { class: "chip" + (String(h.id) === me ? " on" : ""), title: h.hint || "", onclick: () => setLocalPlayer(String(h.id), h.label) }, h.label)),
+        me ? el("span", { class: "chip", onclick: () => setLocalPlayer("", "自动识别") }, "改回自动识别") : ""),
+    );
+  }
+
+  async function setLocalPlayer(id, label) {
+    if (await run("advisor_save", { values: { local_player: id } }, "已设为：" + label)) {
+      advSig = "";
+      run("sources");
+    }
+  }
+
+  function renderSaves(groups) {
+    const box = $("#save-groups");
+    box.classList.remove("muted");
+    if (!groups.length) {
+      box.replaceChildren(el("div", { class: "muted" }, "没有找到存档"));
+      return;
+    }
+    box.replaceChildren(...groups.map((g, gi) => el("details", { class: "save-group", open: gi === 0 },
+      el("summary", {},
+        el("b", {}, g.label),
+        el("span", { class: "muted small" }, `　${g.count} 个 · 最新第 ${g.latest_turn ?? "?"} 回合${g.era ? " · " + g.era : ""}`),
+        el("button", { class: "btn ghost small", onclick: (e) => {
+          e.preventDefault();
+          run("open_path", { which: "save_folder", path: g.folder });
+        } }, "打开文件夹")),
+      el("div", { class: "save-rows" }, g.saves.map((s) => el("div", { class: "save-row" },
+        el("span", { class: "mono" }, s.name),
+        el("span", {}, s.turn != null ? `第 ${s.turn} 回合` : ""),
+        el("span", { class: "muted" }, [s.header_civ, s.era, s.difficulty].filter(Boolean).join(" · ")),
+        el("span", { class: "muted" }, s.modified)))))));
+  }
+
   // ---------------------------------------------------------------- mod
   function renderMod() {
     const m = S.mod;
@@ -796,29 +1836,21 @@
     $("#btn-qoder-login").disabled = !q.cli;
     $("#btn-qoder-status").disabled = !q.cli;
     $("#btn-qoder-models").disabled = !q.cli;
-    if (q.models && q.models.length) renderModels(q.models);
-    const src = S.secrets.openai;
-    setPill($("#openai-pill"), src ? "ok" : "warn", src ? "已配置 key" : "没有 key");
+    if (q.models && q.models.length) renderQoderModels(q.models);
     setPill($("#agy-pill"), c.agy.cli ? "ok" : "", c.agy.cli ? "已安装" : "未安装（可选）");
     $("#agy-cli").textContent = c.agy.cli || "没有找到 agy";
   }
 
-  function renderModels(models) {
-    const box = $("#qoder-models");
-    box.replaceChildren(
-      el("div", { class: "muted small" }, "点一个模型复制它的写法（qodercn:模型名），可以粘贴到“设置 → 回答模型”里："),
-      el("div", { class: "chips" }, models.map((m) => el("span", {
-        class: "chip",
-        title: "复制 qodercn:" + m,
-        onclick: async () => {
-          try {
-            await navigator.clipboard.writeText("qodercn:" + m);
-            toast("已复制 qodercn:" + m, "ok");
-          } catch (err) {
-            toast("复制失败：" + err.message, "error");
-          }
-        },
-      }, m))),
+  function renderQoderModels(models) {
+    fetched.qodercn = models;
+    if (M) {
+      const p = providerOf("qodercn");
+      if (p) paintChips($(`[data-provider="qodercn"] .model-chips`), p);
+      renderDatalists();
+    }
+    $("#qoder-models").replaceChildren(
+      el("div", { class: "muted small" }, `Qoder 可用 ${models.length} 个模型。在“模型”页的各阶段里选“Qoder CN”后，模型框的下拉提示里就有它们。`),
+      el("div", { class: "chips" }, models.map((m) => el("span", { class: "chip static" }, m))),
     );
   }
 
@@ -828,9 +1860,42 @@
   $("#btn-qoder-login").addEventListener("click", () => run("qoder_login", {}, "已打开 Qoder 登录窗口：在浏览器里登录，完成后点“检查登录”"));
   $("#btn-qoder-status").addEventListener("click", () => run("qoder_status"));
   $("#btn-qoder-models").addEventListener("click", () => run("qoder_models"));
-  $("#btn-goto-key").addEventListener("click", () => {
-    go("settings");
-    $("#openai-key").focus();
+
+  // Tools folder
+  let toolsTouched = false;
+  function renderToolsDir() {
+    const t = S.tools;
+    setPill($("#tools-pill"), t.custom ? "gold" : "ok", t.custom ? "自定义位置" : "默认位置");
+    if (!toolsTouched) $("#tools-dir").value = t.dir;
+    $("#tools-kv").replaceChildren(
+      el("span", { class: "k" }, "现在"), el("span", { class: "v mono" }, t.dir),
+      el("span", { class: "k" }, "语音识别"), el("span", { class: "v" }, t.items.sensevoice.bytes ? fmtBytes(t.items.sensevoice.bytes) : "还没下载"),
+      el("span", { class: "k" }, "Qoder"), el("span", { class: "v" }, t.items.qoder.bytes ? fmtBytes(t.items.qoder.bytes) : "还没安装"),
+    );
+    $("#btn-tools-default").disabled = !t.custom;
+  }
+  $("#tools-dir").addEventListener("input", () => (toolsTouched = true));
+  $("#btn-tools-pick").addEventListener("click", async () => {
+    const r = await run("pick_folder", { which: "tools", start: $("#tools-dir").value.trim() });
+    if (r && r.path) {
+      $("#tools-dir").value = r.path;
+      toolsTouched = true;
+    }
+  });
+  function moveTools(dir) {
+    if (S.engine.state !== "stopped") {
+      toast("导师正在用这些文件：先停止导师再移动", "warn");
+      return;
+    }
+    run("tools_dir", { dir });
+  }
+  $("#btn-tools-move").addEventListener("click", () => {
+    const dir = $("#tools-dir").value.trim();
+    if (!dir) return toast("先填或选择一个文件夹", "warn");
+    moveTools(dir);
+  });
+  $("#btn-tools-default").addEventListener("click", () => {
+    if (confirm("把工具移回程序旁边的 tools 文件夹？\n" + S.tools.default)) moveTools("");
   });
 
   // ---------------------------------------------------------------- checks
@@ -861,7 +1926,7 @@
   $("#btn-checks").addEventListener("click", () => run("run_checks", { online: false }));
   $("#btn-checks-online").addEventListener("click", () => run("run_checks", { online: true }));
 
-  // ---------------------------------------------------------------- tools
+  // ---------------------------------------------------------------- tools page
   $("#btn-tts").addEventListener("click", () => run("tts_test", { text: $("#tts-text").value }));
   $("#btn-mic").addEventListener("click", () => {
     if (S.engine.state === "running") toast("导师正在运行，也在用麦克风；测试一般没问题，若出错先停止导师", "warn");
@@ -894,12 +1959,52 @@
     box.replaceChildren();
     if (!r) return;
     if (r.tts) box.append(el("div", {}, `语音合成（${r.tts.engine}）：${r.tts.ms.join(" / ")} 毫秒`));
-    if (r.fast) box.append(el("div", {}, `快速模型（${r.fast.backend || "?"}）：首字 ${r.fast.first_token_ms ?? "—"} 毫秒，全部 ${r.fast.total_ms} 毫秒`));
+    if (r.fast) box.append(el("div", {}, `快速回答（${r.fast.backend || "?"}）：首字 ${r.fast.first_token_ms ?? "—"} 毫秒，全部 ${r.fast.total_ms} 毫秒`));
     if (!r.tts && !r.fast) box.append(el("div", { class: "muted" }, "没有可测的项目"));
     for (const n of r.notes || []) box.append(el("div", { class: "muted small" }, n));
   }
 
+  // Storage and the data folder
+  let dataDirTouched = false;
+  function renderStorage(r) {
+    if (!r) return;
+    $("#storage-total").textContent = `一共 ${r.total_human}。数据文件夹：${r.data_dir}` + (r.custom ? "（自定义）" : "");
+    $("#storage-list").replaceChildren(...Object.entries(r.buckets).map(([key, b]) => el("div", { class: "storage-row" },
+      el("span", {}, b.label),
+      el("span", { class: "num" }, b.count + " 项"),
+      el("span", { class: "num" }, b.human),
+      b.clearable ? el("button", { class: "btn ghost small", onclick: () => clearBucket(key, b) }, "清空") : el("span", { class: "muted small" }, "—"))));
+  }
+  async function clearBucket(key, b) {
+    if (!confirm(`清空“${b.label}”？（${b.count} 项，${b.human}）\n游戏存档、对局归档和设置不受影响。`)) return;
+    if (await run("storage_clear", { bucket: key }, "已清空")) run("storage");
+  }
+  $("#btn-storage").addEventListener("click", () => run("storage"));
+  $("#btn-storage-export").addEventListener("click", () => run("storage_export"));
+  $("#data-dir").addEventListener("input", () => (dataDirTouched = true));
+  $("#btn-data-pick").addEventListener("click", async () => {
+    const r = await run("pick_folder", { which: "data", start: $("#data-dir").value.trim() });
+    if (r && r.path) {
+      $("#data-dir").value = r.path;
+      dataDirTouched = true;
+    }
+  });
+  $("#btn-data-move").addEventListener("click", () => {
+    const dir = $("#data-dir").value.trim();
+    if (!dir || dir === S.paths.data_root) return toast("填一个新的文件夹", "warn");
+    if (!confirm(`把数据复制到\n${dir}\n并改用它？原来的文件夹不会删除。完成后请关掉控制面板再打开。`)) return;
+    run("data_dir", { dir });
+  });
+
   // ---------------------------------------------------------------- tasks
+  // Buttons the models page creates on the fly start enabled: disable those whose task is running.
+  function syncTaskButtons() {
+    for (const b of $$("#page-models [data-task-btn]")) {
+      const t = S.tasks[b.dataset.taskBtn];
+      b.disabled = !!t && t.state === "running";
+    }
+  }
+
   function renderTask(name, initial = false) {
     const t = S.tasks[name];
     for (const box of $$(`[data-task="${name}"]`)) {
@@ -925,10 +2030,20 @@
     if (t && t.state === "done" && handled[name] !== t.finished) {
       handled[name] = t.finished;
       onTaskDone(name, t.result, initial);
-    } else if (t && t.state === "failed" && !initial && handled[name] !== t.finished) {
+    } else if (t && t.state === "failed" && handled[name] !== t.finished) {
       handled[name] = t.finished;
-      toast((TASK_NAME[name] || name) + "失败：" + (t.message || ""), "error");
+      onTaskFailed(name, t.message || "", initial);
     }
+    if (name === "agy_status" || name === "agy_models" || name.startsWith("conv")) renderAdvisorState();
+  }
+
+  function onTaskFailed(name, message, quiet) {
+    if (name === "test_model" && lastTestRow) {
+      testResults[lastTestRow] = { error: message };
+      paintRow(lastTestRow);
+      return; // shown under the row
+    }
+    if (!quiet) toast((TASK_NAME[name] || name) + "失败：" + message, "error");
   }
 
   function onTaskDone(name, r, quiet) {
@@ -951,7 +2066,7 @@
         if (!quiet) toast(r && r.logged_in ? "Qoder 已登录" : "Qoder 还没登录：点“登录”", r && r.logged_in ? "ok" : "warn");
         break;
       case "qoder_models":
-        if (r && r.length) renderModels(r);
+        if (r && r.length) renderQoderModels(r);
         break;
       case "install_mod":
         if (!quiet && r) toast("观察 Mod 已安装（指纹 " + r.fingerprint + "）", "ok");
@@ -965,6 +2080,71 @@
         break;
       case "install_qoder":
         if (!quiet && r) toast("Qoder 命令行已安装：" + r.version, "ok");
+        break;
+      case "list_models":
+        if (r) {
+          fetched[r.provider] = r.models || [];
+          if (M && providerOf(r.provider)) paintChips($(`[data-provider="${CSS.escape(r.provider)}"] .model-chips`), providerOf(r.provider));
+          renderDatalists();
+          if (!quiet) toast(`读到 ${r.models.length} 个模型`, "ok");
+        }
+        break;
+      case "test_model":
+        if (r && r.row) {
+          testResults[r.row] = r;
+          paintRow(r.row);
+        }
+        break;
+      case "move_tools":
+        toolsTouched = false;
+        if (!quiet && r) toast("工具文件夹已改为 " + r.dir, "ok");
+        break;
+      case "agy_sync":
+        break;
+      case "agy_status":
+        renderAccount(r);
+        break;
+      case "agy_models":
+        if (r) {
+          fetched.agy = r.map((m) => m[0]);
+          $("#dl-agy-models").replaceChildren(...r.map(([id, label]) => el("option", { value: id }, label)));
+          renderDatalists();
+          if (!quiet) toast(`agy 有 ${r.length} 个模型可选`, "ok");
+        }
+        break;
+      case "conversations":
+        renderConversations(r);
+        break;
+      case "conv_compact":
+      case "conv_clean":
+        selectedConvs.clear();
+        if (!quiet) {
+          if (r) toast(String(r), "ok");
+          run("conversations", { sort: $("#conv-sort").value });
+        }
+        break;
+      case "matches":
+        renderMatches(r);
+        break;
+      case "match_archive":
+        if (!quiet) {
+          $("#archive-name").value = "";
+          if (r) toast(r.message, "ok");
+          run("matches");
+        }
+        break;
+      case "sources":
+        renderSources(r);
+        break;
+      case "storage":
+        renderStorage(r);
+        break;
+      case "storage_export":
+        if (!quiet && r) toast("备份已导出，已在资源管理器里选中：" + r.path, "ok");
+        break;
+      case "data_dir":
+        dataDirTouched = false;
+        if (!quiet && r) toast(`已复制 ${r.copied} 项到 ${r.dir}。关掉控制面板再打开后生效。`, "ok");
         break;
       default:
         break;
@@ -1141,19 +2321,27 @@
   }
 
   // ---------------------------------------------------------------- screenshot self-test
+  async function shot(name) {
+    await act("_shot", { page: name }).catch((err) => reportError("shot " + name + ": " + err.message));
+  }
+
   async function screenshots() {
     await sleep(2500);
-    const pages = ["home", "settings", "mod", "components", "checks", "tools", "logs"];
+    const pages = ["home", "models", "settings", "advisor", "matches", "mod", "components", "checks", "tools", "logs"];
     for (const name of pages) {
       go(name);
-      await sleep(800);
-      await act("_shot", { page: name }).catch((err) => reportError("shot " + name + ": " + err.message));
+      await sleep(name === "matches" || name === "tools" || name === "advisor" ? 3000 : 900);
+      await shot(name);
     }
-    go("settings");
     $("#main").style.scrollBehavior = "auto";
+    go("models");
+    ($("#providers").lastElementChild || $("#sec-providers")).scrollIntoView({ block: "start" }); // an added endpoint, if any
+    await sleep(600);
+    await shot("models-providers");
+    go("settings");
     $("#main").scrollTop = $("#main").scrollHeight;
     await sleep(600);
-    await act("_shot", { page: "settings-bottom" }).catch(() => {});
+    await shot("settings-bottom");
     $("#main").style.scrollBehavior = "";
     go("home");
     await act("_shots_done").catch(() => {});

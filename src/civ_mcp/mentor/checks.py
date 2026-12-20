@@ -23,7 +23,7 @@ GAME_FOLDER = "Sid Meier's Civilization VI"
 STEAM_APP_ID = "289070"
 
 # Fix actions the control panel knows how to run.
-FIX_SET_OPENAI_KEY = "set_openai_key"
+FIX_SET_KEY = "set_key"
 FIX_INSTALL_QODER = "install_qoder"
 FIX_QODER_LOGIN = "qoder_login"
 FIX_DOWNLOAD_MODEL = "download_model"
@@ -111,11 +111,13 @@ def qoder_logged_in(cfg: MentorConfig | None = None) -> bool:
 
 
 def _uses(cfg: MentorConfig, provider: str) -> bool:
+    if provider == cfg.stt.provider and "openai" in (cfg.stt.engine, cfg.stt.fallback):
+        return True
     return any(
-        item.split(":", 1)[0] == provider
+        entry.provider == provider
         for role in cfg.roles.values()
         if role.enabled
-        for item in role.chain
+        for entry in role.chain
     )
 
 
@@ -126,7 +128,7 @@ def _uses(cfg: MentorConfig, provider: str) -> bool:
 
 def model_checks(cfg: MentorConfig) -> list[Check]:
     from civ_mcp.mentor import app
-    from civ_mcp.mentor.llm.cli_backend import resolve_cli, resolve_qoder_cli
+    from civ_mcp.mentor.llm.cli_backend import resolve_agy_cli, resolve_qoder_cli
 
     out: list[Check] = []
     g = "模型"
@@ -135,7 +137,7 @@ def model_checks(cfg: MentorConfig) -> list[Check]:
             continue
         if p.kind in ("openai", "openai_chat"):
             source = secret_source(cfg, name)
-            shown = "OpenAI" if name == "openai" else name
+            shown = cfg.provider_label(name)
             if source:
                 where = "环境变量" if source == "env" else "Windows 凭据管理器"
                 out.append(
@@ -154,12 +156,14 @@ def model_checks(cfg: MentorConfig) -> list[Check]:
                         f"key:{name}",
                         "warn",
                         f"没有 {shown} API key",
-                        "快速问答会改用 Qoder；填了 key 首字更快",
-                        FIX_SET_OPENAI_KEY,
+                        "用到它的阶段会改用备用模型；在“模型”页填写",
+                        FIX_SET_KEY,
                     )
                 )
         elif p.kind == "qodercn":
-            exe, reason = resolve_qoder_cli(p.cli, cfg.data_dir / "bin")
+            exe, reason = resolve_qoder_cli(
+                p.cli, [cfg.qoder_dir, cfg.legacy_tool_dirs["qoder"]]
+            )
             if exe is None:
                 out.append(
                     Check(
@@ -187,7 +191,7 @@ def model_checks(cfg: MentorConfig) -> list[Check]:
                     )
                 )
         elif p.kind == "agy":
-            exe = resolve_cli(p.cli or p.kind)
+            exe, _ = resolve_agy_cli(p.cli)
             if exe:
                 out.append(
                     Check(
@@ -209,15 +213,16 @@ def model_checks(cfg: MentorConfig) -> list[Check]:
                     )
                 )
     notes: list[str] = []
-    fast, strategist = app.build_routers(cfg, {}, notes)
-    for role, router, label in (
-        ("fast", fast, "快速问答"),
-        ("strategist", strategist, "深度分析"),
-    ):
+    routers = app.build_routers(cfg, {}, notes)
+    for role, label in app.ROLE_LABELS.items():
+        router = routers.get(role)
         if router is None:
             out.append(Check(g, f"role:{role}", "info", f"{label}：已关闭"))
             continue
-        names = [b.name for b in router.backends]
+        if role == "briefing" and router is routers.get("fast"):
+            out.append(Check(g, f"role:{role}", "ok", f"{label}：同快速回答"))
+            continue
+        names = router.describe()
         if names:
             out.append(
                 Check(
@@ -291,16 +296,16 @@ def voice_checks(cfg: MentorConfig, *, online: bool = False) -> list[Check]:
                     FIX_DOWNLOAD_MODEL,
                 )
             )
-    if "openai" in engines and not get_secret(cfg, "openai"):
+    if "openai" in engines and not get_secret(cfg, cfg.stt.provider):
         status = "fail" if cfg.stt.engine == "openai" else "info"
         out.append(
             Check(
                 g,
                 "stt_openai",
                 status,
-                "云端语音识别不可用（没有 OpenAI key）",
+                f"云端语音识别不可用（没有 {cfg.provider_label(cfg.stt.provider)} 的 key）",
                 "",
-                FIX_SET_OPENAI_KEY if status == "fail" else "",
+                FIX_SET_KEY if status == "fail" else "",
             )
         )
     try:

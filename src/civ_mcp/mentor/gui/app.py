@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 from pathlib import Path
 
 from civ_mcp.mentor import winutil
@@ -30,6 +31,15 @@ def message_box(text: str, title: str = WINDOW_TITLE, *, error: bool = True) -> 
         ctypes.windll.user32.MessageBoxW(None, text, title, 0x10 if error else 0x40)
     else:
         print(text, file=sys.stderr)
+
+
+def _apply_window_prefs_when_shown(controller: object, timeout_s: float = 30.0) -> None:
+    """Pin the window and set its opacity as saved, once the window exists."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if controller.apply_window_prefs():  # type: ignore[attr-defined]
+            return
+        time.sleep(0.2)
 
 
 def main(config_path: Path | None = None, screenshot: str | None = None) -> int:
@@ -62,8 +72,8 @@ def main(config_path: Path | None = None, screenshot: str | None = None) -> int:
     webview.create_window(
         WINDOW_TITLE,
         server.page_url(shots=shots_dir is not None),
-        width=1200,
-        height=820,
+        width=1240,
+        height=840,
         min_size=(980, 660),
         background_color="#10151d",
         text_select=True,
@@ -74,6 +84,11 @@ def main(config_path: Path | None = None, screenshot: str | None = None) -> int:
         )
         timer.daemon = True
         timer.start()
+    panel = controller.cfg.panel
+    if panel.always_on_top or panel.opacity < 1.0:
+        threading.Thread(
+            target=_apply_window_prefs_when_shown, args=(controller,), daemon=True
+        ).start()
     try:
         webview.start(
             gui="edgechromium", icon=str(ICON_PATH) if ICON_PATH.exists() else None

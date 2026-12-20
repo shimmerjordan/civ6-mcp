@@ -65,6 +65,7 @@ class MentorParts:
     tts: Any = None
     fast: Any = None
     strategist: Any = None
+    briefing: Any = None  # turn reminders; None = use the fast router
     player: Any = None
     mic: Any = None
     notes: list[str] = field(
@@ -273,12 +274,15 @@ class Mentor:
 
         context = await self.briefing.build(max_chars=self.cfg.coach.briefing_max_chars)
         images: list[ImageInput] = []
+        takes_images = getattr(router, "takes_images", None)
         want_image = (
             force_image
             if force_image is not None
             else (
                 self.cfg.vision.on_keypress
                 and (wants_screenshot(text) or not self.briefing.has_live_data())
+                # a text-only model first in line: skip the screenshot altogether
+                and (takes_images is None or takes_images())
             )
         )
         if want_image:
@@ -460,10 +464,19 @@ class Mentor:
             return "speaking"
         return "idle"
 
+    def _routers(self) -> list[Any]:
+        """Every distinct router (the briefing stage may share the fast one)."""
+        out: list[Any] = []
+        for router in (self.parts.fast, self.parts.strategist, self.parts.briefing):
+            if router is not None and all(router is not r for r in out):
+                out.append(router)
+        return out
+
     async def turn_briefing(self, turn: int | None, *, force: bool = False) -> None:
-        if self.parts.fast is None or not getattr(self.parts.fast, "backends", None):
+        router = self.parts.briefing or self.parts.fast
+        if router is None or not getattr(router, "backends", None):
             if force:
-                self.emit("error", text="快速模型不可用，没法生成回合提醒")
+                self.emit("error", text="回合提醒没有可用的模型（见“模型”页）")
             return
         if not force and not self.cfg.coach.turn_briefing:
             return
@@ -487,7 +500,6 @@ class Mentor:
             ),
             ChatMessage("user", "新回合开始了，有什么最该提醒我的？"),
         ]
-        router = self.parts.fast
         req = router.request(
             system_prompt("briefing", self.cfg.coach.teaching_level),
             messages,
@@ -605,9 +617,8 @@ class Mentor:
                 key_down=key_down,
             )
             poller.start()
-        for router in (self.parts.fast, self.parts.strategist):
-            if router is not None:
-                self._spawn(router.prewarm())
+        for router in self._routers():
+            self._spawn(router.prewarm())
         if self.parts.tts is not None:
             # The first edge-tts request pays import and DNS/TLS set-up (~5.7 s measured); do it now.
             warm = getattr(self.parts.tts, "warmup", None)
@@ -627,8 +638,7 @@ class Mentor:
             await asyncio.gather(
                 *loops, *list(self._background), return_exceptions=True
             )
-            for router in (self.parts.fast, self.parts.strategist):
-                if router is not None:
-                    with contextlib.suppress(Exception):
-                        await router.aclose()  # stops warm CLI processes
+            for router in self._routers():
+                with contextlib.suppress(Exception):
+                    await router.aclose()  # stops warm CLI processes
             self.hud.close()

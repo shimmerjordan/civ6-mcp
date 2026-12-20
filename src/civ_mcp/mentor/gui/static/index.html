@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <title>文明6 语音导师</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/vendor/xterm.css">
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/vendor/xterm.js" defer></script>
+<script src="/static/vendor/addon-fit.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -33,7 +36,10 @@
 
     <nav id="nav">
       <button data-page="home" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>主页</button>
+      <button data-page="models"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 10h6v4H9zM9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" stroke-linecap="round"/></svg>模型</button>
       <button data-page="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>设置</button>
+      <button data-page="advisor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>agy 顾问</button>
+      <button data-page="matches"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>对局</button>
       <button data-page="mod"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5L12 12l8-4.5M12 12v9"/></svg>观察 Mod</button>
       <button data-page="components"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>组件</button>
       <button data-page="checks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>自检<span class="badge hidden" id="checks-badge"></span></button>
@@ -42,8 +48,12 @@
     </nav>
 
     <div class="side-foot">
+      <div class="window-prefs">
+        <label class="check" title="让这个窗口一直显示在游戏和其他窗口上面"><input type="checkbox" id="pin-window">窗口置顶</label>
+        <div class="range-row" title="窗口不透明度"><span>不透明</span><input type="range" id="window-opacity" min="0.3" max="1" step="0.05"><output id="window-opacity-out"></output></div>
+      </div>
       <div class="conn"><span class="dot" id="conn-dot"></span><span id="conn-label">连接中…</span></div>
-      <button class="link" data-open="data_dir">打开数据文件夹</button>
+      <button class="link" data-open="data_root">打开数据文件夹</button>
     </div>
   </aside>
 
@@ -92,10 +102,59 @@
       </div>
 
       <div class="card hidden" id="ready-card">
-        <div class="card-head"><h2>导师这次用的是</h2></div>
+        <div class="card-head"><h2>导师这次用的是</h2><button class="link small" id="btn-goto-models">更换模型</button></div>
         <div class="ready-grid" id="ready-grid"></div>
         <ul class="notes" id="ready-notes"></ul>
       </div>
+    </section>
+
+    <!-- ============================== 模型 ============================== -->
+    <section class="page" id="page-models">
+      <header class="page-head">
+        <h1>模型</h1>
+        <div class="head-actions">
+          <button class="btn ghost" data-open="config">打开配置文件</button>
+          <button class="btn ghost" id="btn-models-revert">放弃改动</button>
+          <button class="btn primary" id="btn-models-save">保存模型设置</button>
+        </div>
+      </header>
+      <div class="settings-nav">
+        <button class="link" data-jump="sec-stages">各阶段用的模型</button>
+        <button class="link" data-jump="sec-providers">接口与 key</button>
+        <button class="link" data-jump="sec-stt">语音识别</button>
+      </div>
+
+      <div class="card" id="sec-stages">
+        <div class="card-head"><h2>各阶段用的模型</h2></div>
+        <p class="muted">每个阶段从上到下依次尝试：前一个没有 key、没登录或出错时用下一个。思考强度越低，回答越快。“测试”会用这一行的设置问一句话（用掉一点点额度）。</p>
+        <div id="stages"></div>
+      </div>
+
+      <div class="card" id="sec-providers">
+        <div class="card-head">
+          <h2>接口与 key</h2>
+          <div class="card-tools">
+            <select id="preset-select" title="常用的 OpenAI 兼容接口"></select>
+            <button class="btn small primary" id="btn-add-provider">添加接口</button>
+          </div>
+        </div>
+        <p class="muted">除了 OpenAI 官方，任何 OpenAI 兼容接口（硅基流动、DeepSeek、阿里云百炼、火山方舟……）都可以添加：填接口地址和 key，再点“读取模型列表”。key 保存在 Windows 凭据管理器里，不写进配置文件。</p>
+        <div id="providers"></div>
+      </div>
+
+      <div class="card" id="sec-stt">
+        <div class="card-head"><h2>语音识别</h2></div>
+        <div class="form-grid">
+          <label>识别引擎</label>
+          <select id="stt-engine"><option value="sensevoice">本地 SenseVoice（免费，离线）</option><option value="openai">云端（OpenAI 兼容接口）</option></select>
+          <label>备用</label>
+          <select id="stt-fallback"><option value="openai">云端</option><option value="sensevoice">本地 SenseVoice</option><option value="">不用备用</option></select>
+          <label>云端接口</label><select id="stt-provider"></select>
+          <label>云端模型</label><input id="stt-model" class="mono" spellcheck="false" placeholder="例如 gpt-transcribe；硅基流动可用 FunAudioLLM/SenseVoiceSmall">
+          <div class="field-hint">云端识别要求接口支持 /audio/transcriptions。</div>
+        </div>
+      </div>
+      <div id="model-lists" class="hidden"></div>
     </section>
 
     <!-- ============================== 设置 ============================== -->
@@ -109,45 +168,13 @@
         </div>
       </header>
       <div class="settings-nav">
-        <button class="link" data-jump="sec-key">OpenAI key</button>
-        <button class="link" data-jump="sec-models">回答模型</button>
         <button class="link" data-jump="sec-hotkey">说话键</button>
         <button class="link" data-jump="sec-voice">声音</button>
         <button class="link" data-jump="sec-devices">设备</button>
-        <button class="link" data-jump="sec-stt">语音识别</button>
         <button class="link" data-jump="sec-coach">教学</button>
         <button class="link" data-jump="sec-hud">字幕</button>
         <button class="link" data-jump="sec-game">游戏</button>
-      </div>
-
-      <div class="card" id="sec-key">
-        <div class="card-head"><h2>OpenAI API key</h2><span class="pill" id="openai-key-state">…</span></div>
-        <p class="muted">保存在 Windows 凭据管理器里，不写进配置文件，也不会显示出来。没有 key 时，快速问答自动改用 Qoder。</p>
-        <div class="row-inline">
-          <input type="password" id="openai-key" placeholder="粘贴 sk- 开头的 key" autocomplete="off" spellcheck="false">
-          <button class="btn primary" id="btn-key-save">保存 key</button>
-          <button class="btn ghost" id="btn-key-delete">删除</button>
-        </div>
-        <div class="form-grid" style="margin-top:14px">
-          <label>代理</label><input data-field="providers.openai.proxy" placeholder="例如 http://127.0.0.1:7890；直连留空">
-          <label>接口地址</label><input data-field="providers.openai.base_url" placeholder="留空 = 官方接口">
-        </div>
-      </div>
-
-      <div class="card" id="sec-models">
-        <div class="card-head"><h2>回答模型</h2></div>
-        <div class="form-grid">
-          <label>快速回答</label>
-          <div class="combo"><select id="fast-preset" data-preset-for="roles.fast.chain"></select><input class="mono" data-field="roles.fast.chain" spellcheck="false"></div>
-          <div class="field-hint">从左到右依次尝试，前一个没有 key、没登录或出错时用下一个。写法：提供方:模型，用逗号分开（qodercn = Qoder CN，agy = Antigravity）。</div>
-          <label>OpenAI 档位</label>
-          <select data-field="roles.fast.service_tier"><option value="">标准</option><option value="fast">fast（首字更快，价格翻倍）</option></select>
-          <label>深度分析</label>
-          <div class="combo"><select id="strategist-preset" data-preset-for="roles.strategist.chain"></select><input class="mono" data-field="roles.strategist.chain" spellcheck="false"></div>
-          <div class="field-hint">问“怎么规划”“分析一下局势”这类问题时使用，回答更慢但更深入。</div>
-          <label></label><label class="check"><input type="checkbox" data-field="roles.strategist.enabled">启用深度分析</label>
-          <label></label><label class="check"><input type="checkbox" data-field="providers.qodercn.keep_warm">Qoder 预热：提前开好一个进程（多占约 200 MB 内存，首字快 10 秒以上）</label>
-        </div>
+        <button class="link" id="link-models">模型和 key 在“模型”页 →</button>
       </div>
 
       <div class="card" id="sec-hotkey">
@@ -190,16 +217,6 @@
         </div>
       </div>
 
-      <div class="card" id="sec-stt">
-        <div class="card-head"><h2>语音识别</h2></div>
-        <div class="form-grid">
-          <label>识别引擎</label>
-          <select data-field="stt.engine"><option value="sensevoice">本地 SenseVoice（免费，离线）</option><option value="openai">OpenAI 云端（需要 key）</option></select>
-          <label>备用</label>
-          <select data-field="stt.fallback"><option value="openai">OpenAI 云端</option><option value="sensevoice">本地 SenseVoice</option><option value="">不用备用</option></select>
-        </div>
-      </div>
-
       <div class="card" id="sec-coach">
         <div class="card-head"><h2>教学</h2></div>
         <div class="form-grid">
@@ -224,10 +241,131 @@
       <div class="card" id="sec-game">
         <div class="card-head"><h2>游戏</h2></div>
         <div class="form-grid">
-          <label>我是谁</label><input data-field="game.local_player" placeholder="留空自动识别；识别错时填你的玩家编号">
+          <label>我是谁</label><input data-field="game.local_player" placeholder="留空自动识别；识别错时填你的玩家编号（“对局”页可以点选）">
           <label>日志文件夹</label><input data-field="game.logs_dir" placeholder="留空自动查找">
         </div>
       </div>
+    </section>
+
+    <!-- ============================== agy 顾问 ============================== -->
+    <section class="page wide" id="page-advisor">
+      <header class="page-head">
+        <h1>agy 顾问</h1>
+        <div class="hint">用 Antigravity 的 agy 深入分析对局：它通过 civ6-mcp 只读地读取游戏数据</div>
+      </header>
+      <div class="card term-card">
+        <div class="term-bar">
+          <span class="dot" id="term-dot"></span><span id="term-label">终端未启动</span>
+          <span class="grow"></span>
+          <button class="btn primary small" id="btn-term-agy">启动 agy</button>
+          <button class="btn small" id="btn-term-shell" title="只开一个 PowerShell，不启动 agy">只开终端</button>
+          <button class="btn ghost small" id="btn-term-stop">结束</button>
+          <span class="sep"></span>
+          <button class="btn ghost small" id="btn-font-minus" title="字小一点">A−</button>
+          <button class="btn ghost small" id="btn-font-plus" title="字大一点">A+</button>
+        </div>
+        <div class="term-box" id="terminal"></div>
+        <div class="quick" id="quick-prompts"></div>
+        <div class="muted small">右键：有选中文字时复制，没有时粘贴。快捷问题会直接发给正在运行的 agy。</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" id="sec-advisor-settings">
+          <div class="card-head"><h2>agy 设置</h2><button class="btn small primary" id="btn-advisor-save" data-task-btn="agy_sync">保存并注册</button></div>
+          <div class="form-grid narrow">
+            <label>工具档位</label>
+            <select data-adv="mcp_profile"><option value="readonly">只读（推荐，联机安全）</option><option value="compact">只读精简（工具更少，省上下文）</option><option value="full">全部工具（单机，可以操作游戏）</option></select>
+            <label>视野</label>
+            <select data-adv="log_scope"><option value="fair">只看你界面能看到的（公平）</option><option value="self">只看你自己</option><option value="all">所有玩家（赛后复盘）</option></select>
+            <label>权限</label>
+            <select data-adv="agy_mode"><option value="turbo">不反复确认（turbo）</option><option value="auto">自动判断（auto）</option><option value="accept-edits">自动接受修改（accept-edits）</option><option value="plan">只做计划（plan）</option><option value="">agy 默认</option></select>
+            <label>模型</label>
+            <div class="row-inline"><input data-adv="agy_model" list="dl-agy-models" class="mono" spellcheck="false" placeholder="留空 = agy 默认"><button class="btn small" id="btn-agy-models" data-task-btn="agy_models">读取</button></div>
+            <label>思考强度</label><select data-adv="agy_effort"></select>
+            <label>你是谁</label><input data-adv="local_player" placeholder="留空自动识别；可填玩家编号、昵称或文明">
+            <label>MCP 名字</label><input data-adv="mcp_server_name" class="mono" spellcheck="false">
+            <label></label><label class="check"><input type="checkbox" data-adv="auto_launch">打开这一页时自动启动 agy</label>
+          </div>
+          <datalist id="dl-agy-models"></datalist>
+          <div class="task-line hidden" data-task="agy_sync"></div>
+          <div class="task-line hidden" data-task="agy_models"></div>
+          <div class="note small">保存时会把 civ6-mcp 注册到 agy（agy mcp add）。已经开着的 agy 要点“结束”再启动才用新设置。</div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>账号与额度</h2><button class="btn small" id="btn-agy-status" data-task-btn="agy_status">查询</button></div>
+          <div class="kv">
+            <span class="k">命令行</span><span class="v mono" id="agy-cli-adv"></span>
+            <span class="k">civ6-mcp</span><span class="v mono" id="agy-mcp-cmd"></span>
+            <span class="k">账号</span><span class="v" id="agy-account">（点“查询”）</span>
+          </div>
+          <ul class="usage" id="agy-usage"></ul>
+          <div class="task-line hidden" data-task="agy_status"></div>
+          <div class="note warn small hidden" id="agy-missing">没有找到 agy 命令：先安装 Antigravity 并登录一次。装好后回到这一页就能用。</div>
+        </div>
+      </div>
+
+      <div class="card" id="sec-conversations">
+        <div class="card-head">
+          <h2>历史会话</h2>
+          <div class="card-tools">
+            <select id="conv-sort"><option value="age">按时间</option><option value="size">按大小</option></select>
+            <button class="btn small" id="btn-conv-refresh" data-task-btn="conversations">刷新</button>
+          </div>
+        </div>
+        <div class="muted small" id="conv-summary">（点“刷新”读取 agy 保存的会话）</div>
+        <div class="conv-list" id="conv-list"></div>
+        <div class="actions">
+          <button class="btn small" id="btn-conv-compact" data-task-btn="conv_compact" title="让 agy 压缩选中的会话，省空间也省上下文">压缩选中</button>
+          <button class="btn small danger" id="btn-conv-delete" data-task-btn="conv_clean">删除选中</button>
+          <span class="grow"></span>
+          <input id="conv-older" class="tiny mono" placeholder="7d" title="删除多久以前的：7d = 7 天，24h = 24 小时，2w = 2 周">
+          <input id="conv-keep" class="tiny" type="number" min="0" placeholder="保留 N 个" title="至少保留最近的几个">
+          <button class="btn small ghost" id="btn-conv-clean" data-task-btn="conv_clean">按条件清理</button>
+        </div>
+        <div class="task-line hidden" data-task="conversations"></div>
+        <div class="task-line hidden" data-task="conv_compact"></div>
+        <div class="task-line hidden" data-task="conv_clean"></div>
+      </div>
+    </section>
+
+    <!-- ============================== 对局 ============================== -->
+    <section class="page" id="page-matches">
+      <header class="page-head">
+        <h1>对局</h1>
+        <div class="head-actions"><button class="btn" id="btn-matches-refresh" data-task-btn="matches">刷新</button></div>
+      </header>
+
+      <div class="card">
+        <div class="card-head"><h2>数据源</h2><button class="btn small" id="btn-sources" data-task-btn="sources">重新检查</button></div>
+        <p class="muted">导师和 agy 读对局用的五个来源。联机时 FireTuner 不可用是正常的。</p>
+        <div class="sources" id="sources"></div>
+        <div class="humans" id="humans"></div>
+        <div class="task-line hidden" data-task="sources"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>agy 分析哪一局</h2></div>
+        <div class="form-grid">
+          <label>对局</label><select id="ctx-match"></select>
+          <label>回合</label>
+          <div class="range-row wide"><input type="range" id="ctx-turn" min="1" max="1" step="1"><output id="ctx-turn-out">最新</output><button class="btn small ghost" id="btn-ctx-latest">回到最新</button></div>
+          <div class="field-hint">换了以后 agy 下一次读取就用新的对局和回合，不用重启。选早一点的回合可以复盘当时的局势（看不到之后发生的事）。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>归档的对局</h2></div>
+        <div class="row-inline"><input id="archive-name" placeholder="名字（可选），例如 周五熟人局"><button class="btn primary" id="btn-archive" data-task-btn="match_archive">归档当前对局</button></div>
+        <div class="muted small" style="margin-top:6px">归档会复制这一局的游戏日志和最新存档信息，之后可以随时回看。</div>
+        <div class="task-line hidden" data-task="match_archive"></div>
+        <div class="match-list" id="match-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>游戏存档</h2></div>
+        <div id="save-groups" class="muted">（点“刷新”读取）</div>
+      </div>
+      <div class="task-line hidden" data-task="matches"></div>
     </section>
 
     <!-- ============================== 观察 Mod ============================== -->
@@ -268,6 +406,20 @@
     <section class="page" id="page-components">
       <header class="page-head"><h1>组件</h1><div class="hint">装好一次，以后不用再管</div></header>
 
+      <div class="card" id="sec-tools-dir">
+        <div class="comp-head"><h2>工具文件夹</h2><span class="pill" id="tools-pill">…</span></div>
+        <p class="muted">下载的工具（语音识别模型、Qoder 命令行）都放在这里，默认是程序旁边的 tools 文件夹。换位置时会把已经下载的文件一起移过去。</p>
+        <div class="kv" id="tools-kv"></div>
+        <div class="row-inline" style="margin-top:12px">
+          <input id="tools-dir" class="mono" spellcheck="false" placeholder="完整路径，例如 D:\CivMentor\tools">
+          <button class="btn" id="btn-tools-pick">选择…</button>
+          <button class="btn primary" id="btn-tools-move" data-task-btn="move_tools">移动到这里</button>
+          <button class="btn ghost" id="btn-tools-default" data-task-btn="move_tools">恢复默认</button>
+          <button class="btn ghost" data-open="tools">打开</button>
+        </div>
+        <div class="task-line hidden" data-task="move_tools"></div>
+      </div>
+
       <div class="card">
         <div class="comp-head"><h2>本地语音识别（SenseVoice）</h2><span class="pill" id="sv-pill">…</span></div>
         <p class="muted">把你说的话变成文字。在本机运行，免费、不联网。模型约 230 MB。</p>
@@ -299,17 +451,11 @@
         <div class="result" id="qoder-models"></div>
       </div>
 
-      <div class="grid-2">
-        <div class="card">
-          <div class="comp-head"><h2>OpenAI</h2><span class="pill" id="openai-pill">…</span></div>
-          <p class="muted">默认的快速回答模型（gpt-6-luna）。key 在“设置”页填写；没有 key 时改用 Qoder。</p>
-          <div class="actions"><button class="btn" id="btn-goto-key">去填写 key</button></div>
-        </div>
-        <div class="card">
-          <div class="comp-head"><h2>Antigravity（agy）</h2><span class="pill" id="agy-pill">…</span></div>
-          <p class="muted">可选：用 Google AI Pro 的额度做深度分析。安装 Antigravity 并登录后，这里会自动识别到 agy 命令。</p>
-          <div class="kv"><span class="k">命令行</span><span class="v mono" id="agy-cli"></span></div>
-        </div>
+      <div class="card">
+        <div class="comp-head"><h2>Antigravity（agy）</h2><span class="pill" id="agy-pill">…</span></div>
+        <p class="muted">可选：用 Google AI Pro 的额度做深度分析，也可以在“agy 顾问”页直接和它对话。安装 Antigravity 并登录后，这里会自动识别到 agy 命令。</p>
+        <div class="kv"><span class="k">命令行</span><span class="v mono" id="agy-cli"></span></div>
+        <div class="actions"><button class="btn" id="btn-goto-advisor">打开 agy 顾问</button></div>
       </div>
     </section>
 
@@ -347,7 +493,7 @@
         </div>
         <div class="card">
           <h2>延迟测试</h2>
-          <p class="muted">测语音合成和快速模型的首字时间（会用掉一点点模型额度）。</p>
+          <p class="muted">测语音合成和快速回答模型的首字时间（会用掉一点点模型额度）。</p>
           <div class="actions"><button class="btn" id="btn-bench" data-task-btn="bench">开始测试</button></div>
           <div class="task-line hidden" data-task="bench"></div>
           <div class="result" id="bench-result"></div>
@@ -356,8 +502,9 @@
           <h2>快捷方式与文件夹</h2>
           <div class="actions"><button class="btn" id="btn-shortcut">在桌面创建快捷方式</button></div>
           <div class="actions">
-            <button class="btn ghost small" data-open="data_dir">数据文件夹</button>
+            <button class="btn ghost small" data-open="data_root">数据文件夹</button>
             <button class="btn ghost small" data-open="config">配置文件</button>
+            <button class="btn ghost small" data-open="tools">工具文件夹</button>
             <button class="btn ghost small" data-open="logs_dir">游戏日志</button>
             <button class="btn ghost small" data-open="mods_dir">Mods 文件夹</button>
             <button class="btn ghost small" data-open="engine_log">导师日志</button>
@@ -365,6 +512,29 @@
           </div>
         </div>
       </div>
+
+      <div class="card" style="margin-top:16px" id="sec-storage">
+        <div class="card-head">
+          <h2>数据与存储</h2>
+          <div class="card-tools">
+            <button class="btn small" id="btn-storage" data-task-btn="storage">统计</button>
+            <button class="btn small" id="btn-storage-export" data-task-btn="storage_export" title="把对局归档、会话备注和设置打包成 zip">导出备份</button>
+          </div>
+        </div>
+        <div class="muted small" id="storage-total">（点“统计”查看各类数据占用的空间）</div>
+        <div class="storage-list" id="storage-list"></div>
+        <h3>数据文件夹</h3>
+        <p class="muted small">对局归档、截图、导师的设置和记录都在这里。换位置时会复制过去（原文件夹不删），重新打开控制面板后生效。</p>
+        <div class="row-inline">
+          <input id="data-dir" class="mono" spellcheck="false">
+          <button class="btn" id="btn-data-pick">选择…</button>
+          <button class="btn primary" id="btn-data-move" data-task-btn="data_dir">复制并改用</button>
+        </div>
+        <div class="task-line hidden" data-task="storage"></div>
+        <div class="task-line hidden" data-task="storage_export"></div>
+        <div class="task-line hidden" data-task="data_dir"></div>
+      </div>
+
       <div class="card" style="margin-top:16px">
         <div class="card-head"><h2>导师读到的对局数据</h2><button class="btn" id="btn-briefing-preview" data-task-btn="briefing_preview">刷新</button></div>
         <p class="muted">每次提问时发给模型的就是这些内容，只包含你自己能看到的信息。</p>
