@@ -1,0 +1,151 @@
+"""Microphone capture with pre-roll.
+
+The input stream stays open so the last few hundred milliseconds before the
+key press are already buffered: the first syllable is never cut off.
+Audio is 16 kHz mono 16-bit PCM, the format the recognisers expect.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from collections import deque
+
+log = logging.getLogger(__name__)
+
+SAMPLE_RATE = 16000
+BYTES_PER_SAMPLE = 2
+
+
+class SegmentBuffer:
+    """Ring buffer for pre-roll plus the active recording (no audio I/O)."""
+
+    def __init__(
+        self,
+        *,
+        sample_rate: int = SAMPLE_RATE,
+        block_ms: int = 20,
+        preroll_ms: int = 300,
+        max_seconds: int = 30,
+    ):
+        self.sample_rate = sample_rate
+        self.block_bytes = int(sample_rate * block_ms / 1000) * BYTES_PER_SAMPLE
+        self._ring: deque[bytes] = deque(
+            maxlen=max(1, math.ceil(preroll_ms / block_ms))
+        )
+        self._segment: list[bytes] = []
+        self._max_bytes = max_seconds * sample_rate * BYTES_PER_SAMPLE
+        self._segment_bytes = 0
+        self._recording = False
+        self._lock = threading.Lock()
+        self.last_rms = 0.0
+
+    @property
+    def recording(self) -> bool:
+        return self._recording
+
+    def push(self, block: bytes) -> None:
+        rms = _rms_int16(block)
+        with self._lock:
+            self.last_rms = rms
+            self._ring.append(block)
+            if self._recording and self._segment_bytes < self._max_bytes:
+                self._segment.append(block)
+                self._segment_bytes += len(block)
+
+    def begin(self) -> None:
+        with self._lock:
+            self._segment = list(self._ring)
+            self._segment_bytes = sum(len(b) for b in self._segment)
+            self._recording = True
+
+    def end(self) -> bytes:
+        with self._lock:
+            self._recording = False
+            data = b"".join(self._segment)
+            self._segment = []
+            self._segment_bytes = 0
+        return data
+
+    def cancel(self) -> None:
+        self.end()
+
+
+def _rms_int16(block: bytes) -> float:
+    if not block:
+        return 0.0
+    import array
+
+    samples = array.array("h")
+    samples.frombytes(block[: len(block) - len(block) % 2])
+    if not samples:
+        return 0.0
+    total = 0
+    for s in samples[:: max(1, len(samples) // 160)]:
+        total += s * s
+    count = len(samples[:: max(1, len(samples) // 160)])
+    return math.sqrt(total / count) / 32768.0
+
+
+def duration_ms(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> float:
+    return len(pcm) / BYTES_PER_SAMPLE / sample_rate * 1000.0
+
+
+class MicRecorder:
+    """Always-on microphone stream feeding a :class:`SegmentBuffer`."""
+
+    def __init__(
+        self,
+        *,
+        device: int | None = None,
+        preroll_ms: int = 300,
+        max_seconds: int = 30,
+        block_ms: int = 20,
+    ):
+        self.buffer = SegmentBuffer(
+            preroll_ms=preroll_ms, max_seconds=max_seconds, block_ms=block_ms
+        )
+        self.device = device
+        self.block_ms = block_ms
+        self._stream = None
+        self.overflows = 0
+
+    def start(self) -> None:
+        import sounddevice as sd
+
+        if self._stream is not None:
+            return
+
+        def _callback(indata, frames, time_info, status) -> None:  # PortAudio thread
+            if status and status.input_overflow:
+                self.overflows += 1
+            self.buffer.push(bytes(indata))
+
+        self._stream = sd.RawInputStream(
+            samplerate=SAMPLE_RATE,
+            blocksize=int(SAMPLE_RATE * self.block_ms / 1000),
+            device=self.device,
+            channels=1,
+            dtype="int16",
+            callback=_callback,
+        )
+        self._stream.start()
+
+    def begin_segment(self) -> None:
+        self.buffer.begin()
+
+    def end_segment(self) -> bytes:
+        return self.buffer.end()
+
+    @property
+    def level(self) -> float:
+        return self.buffer.last_rms
+
+    def close(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            finally:
+                self._stream = None

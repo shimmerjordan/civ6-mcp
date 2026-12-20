@@ -69,6 +69,19 @@ gui = [
     "pywebview>=5.3",
     "pywinpty>=2.0; sys_platform == 'win32'",
 ]
+# Real-time voice mentor (civ-mentor): push-to-talk, speech recognition,
+# streaming LLM answers and speech synthesis. See docs/voice-mentor-plan.md.
+mentor = [
+    "openai>=3.70,<4",
+    "edge-tts>=7.4",
+    "sounddevice>=0.5",
+    "numpy>=2.0",
+    "miniaudio>=1.61",
+    "sherpa-onnx>=2.0",
+    "keyring>=25",
+    "mss>=10.0",
+    "Pillow>=10.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/lmwilki/civ6-mcp"
@@ -77,6 +90,7 @@ Repository = "https://github.com/lmwilki/civ6-mcp"
 [project.scripts]
 civ-mcp = "civ_mcp.server:main"
 civ-mcp-gui = "civ_mcp.gui.app:main"
+civ-mentor = "civ_mcp.mentor.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/civ_mcp"]
