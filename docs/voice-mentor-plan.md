@@ -76,7 +76,7 @@
 | 后台战略 | `agy`（Google AI Pro 配额）→ `qodercn`（Qoder 中国版额度）→ `openai:gpt-6.1-terra`（设预算上限） |
 
 - **纯文本用法**：`agy` 和 Qoder 都以"关掉工具、覆盖系统提示"的方式调用，状态由我们拼进提示，不依赖它们加载工具。
-- **Qoder 中国版**：官方 SDK 会把本项目依赖的 `mcp` 降到 1.x，所以不引入 SDK，直接用它自带命令行 `qoderclicn` 的 stream-json 协议（`-p --input-format stream-json --output-format stream-json --include-partial-messages --tools ""`）。注意 PATH 里的 `qodercn` 是 Qoder CN IDE 的启动器，不是这个命令行，程序会识别并跳过它；`civ-mentor tools qoder` 从 PyPI 上的官方 SDK 包里取出 `qoderclicn.exe`（校验 sha256）放到 `~/.civ6-mcp/mentor/bin/`。
+- **Qoder 中国版**：官方 SDK 会把本项目依赖的 `mcp` 降到 1.x，所以不引入 SDK，直接用它自带命令行 `qoderclicn` 的 stream-json 协议（`-p --input-format stream-json --output-format stream-json --include-partial-messages --tools ""`）。注意 PATH 里的 `qodercn` 是 Qoder CN IDE 的启动器，不是这个命令行，程序会识别并跳过它；`civ-mentor tools qoder` 从 PyPI 上的官方 SDK 包里取出 `qoderclicn.exe`（校验 sha256）放到工具文件夹的 `qoder\` 里（默认是程序旁边的 `tools\qoder\`）。
 - **进程**：每次请求用一个新的 CLI 进程，会话不累积。默认提前起好一个备用进程（`providers.qodercn.keep_warm = true`），用掉就再起一个。实测（2026-12-20）：备用进程就绪时首字约 1–1.4 秒，临时新起进程约 14.6 秒；导师刚启动、备用进程还没就绪时第一问会慢（启动后 14 秒提问：首字 6.5 秒、答完 7.8 秒）。
 - **型号都写在配置里**，`civ-mentor doctor` 启动自检，`civ-mentor bench` 实测首字延迟。
 
@@ -126,15 +126,21 @@
 ### 9.1 控制面板（推荐）
 
 - **打包版**：双击 `dist\CivMentor\CivMentor.exe`（或桌面快捷方式「文明6语音导师」）。目标电脑不需要装 Python。
-- **源码版**：双击仓库根目录的 `CivMentor.bat`（第一次会用 uv 装好依赖），界面和功能相同。
-- 打开面板就自动启动导师（`[panel] auto_start = true`，可在“设置”里关）。导师跟着面板走：**面板窗口要一直开着**，关掉面板导师也停。
+- **源码版**：双击仓库根目录的 `CivMentor.bat`（第一次会用 uv 装好依赖），界面和功能相同。原来单独的 agy 顾问窗口（`scripts\launch_gui.bat`、`python -m civ_mcp.gui`）已经并进这个面板，旧代码已删除。
+- 打开面板就自动启动导师（`[panel] auto_start = true`，可在“设置”里关）。导师跟着面板走：**面板窗口要一直开着**，关掉面板导师也停。左下角可以把窗口置顶、调不透明度（30%–100%），方便叠在无边框的游戏上面。
 - 页面：
-  - **主页**：准备工作清单（每项带修复按钮）、回合/对局数据/窗口模式、对话记录、按住说话按钮、打字提问。
-  - **设置**：OpenAI key（存进 Windows 凭据管理器，页面不回显）、模型链预设、说话键（可直接录键，支持鼠标侧键）、声音、教学强度、字幕、开机自启导师。
+  - **主页**：准备工作清单（每项带修复按钮）、回合/对局数据/你是谁/窗口模式/导师状态、对话记录、按住说话按钮、打字提问。
+  - **模型**：
+    - 「接口与 key」：OpenAI 官方接口（Responses）、任意 OpenAI 兼容接口（Chat Completions；预设硅基流动、DeepSeek、阿里云百炼、火山方舟、智谱、Kimi、OpenRouter，也可以自己填地址）、Qoder CN、agy。兼容接口可以设置接口地址、key（存进 Windows 凭据管理器，页面不回显）、代理、思考强度的传法（`reasoning_effort`、`enable_thinking`、`thinking_type` 或不传）、额外请求参数和请求头，还能读取模型列表。
+    - 「各阶段用的模型」：快速回答、深度分析、回合提醒各有一串备选，从上到下依次尝试。每一行选接口、模型、思考强度（按接口类型列出能选的档位）、是否看图，可以单独测试、调整顺序。回合提醒留空 = 跟快速回答一样。
+    - 「语音识别」：本地 SenseVoice，或任意支持 `/audio/transcriptions` 的云端接口。
+  - **设置**：说话键（可直接录键，支持鼠标侧键）、打开面板时自动启动导师、声音、设备、教学强度、字幕、游戏。
+  - **agy 顾问**：内嵌终端（ConPTY + xterm.js）里运行 agy，快捷问题一键发送；agy 设置（工具档位、视野、权限、模型、思考强度、你是谁），「保存并注册」会运行 `agy mcp add`；账号与额度；历史会话（置顶、改名、备注、关联对局、继续、压缩、清理）。
+  - **对局**：五个数据源、点选你是哪位玩家、agy 分析哪一局和哪一回合（写进 `active_context.json`，agy 不用重启）、归档对局、游戏存档。
   - **观察 Mod**：一键安装/卸载、指纹、生成给朋友的安装包（zip 里有 `Install-Mod.bat`）。
-  - **组件**：下载 SenseVoice（官方源或国内镜像）、安装/登录 Qoder CN、查看可用模型。
-  - **自检**、**工具**（试听、麦克风测试、延迟测试、桌面快捷方式、打开数据/日志文件夹、对局数据预览）、**日志**。
-- 结构：面板进程（pywebview + WebView2；本机 127.0.0.1 随机端口，每次启动换新令牌，校验 Host/Origin）+ 导师子进程（`CivMentor.exe engine`，stdin/stdout 传 JSON 行，放进“面板退出就结束”的作业对象，不会残留）。
+  - **组件**：工具文件夹（下载的语音识别模型和 Qoder 命令行都放在这里，默认是程序旁边的 `tools`；换位置时已下载的文件一起移过去）、下载 SenseVoice（官方源或国内镜像）、安装/登录 Qoder CN、查看可用模型、agy。
+  - **自检**、**工具**（试听、麦克风测试、延迟测试、桌面快捷方式、打开各个文件夹；数据与存储：各类数据占用、清理、导出备份、换数据文件夹；导师读到的对局数据）、**日志**。
+- 结构：面板进程（pywebview + WebView2；本机 127.0.0.1 随机端口，每次启动换新令牌，校验 Host/Origin）+ 导师子进程（`CivMentor.exe engine`，stdin/stdout 传 JSON 行，放进“面板退出就结束”的作业对象，不会残留）。agy 通过 `CivMentor.exe mcp --profile <档位>`（源码版是 `python -m civ_mcp --profile <档位>`）读对局，打包版不需要另装 civ6-mcp。
 
 ### 9.2 打包
 
@@ -142,16 +148,17 @@
 powershell -ExecutionPolicy Bypass -File packaging\mentor\build.ps1
 ```
 
-生成 `dist\CivMentor\`（单文件夹，约 184 MB）。脚本最后运行 `CivMentor.exe selftest`，逐项检查打包进去的模块（声卡、识别、合成、密钥库、WebView、Mod 生成等），有一项不通过就报错；`selftest --full` 还会真的加载识别模型。`CivMentor.exe gui --screenshot DIR` 打开面板、逐页截图后自动关闭，用来检查界面。
+生成 `dist\CivMentor\`（单文件夹，不含工具约 199 MB）。重新打包时 `dist\CivMentor\tools` 里已下载的工具会保留。脚本最后运行 `CivMentor.exe selftest`，逐项检查打包进去的模块（声卡、识别、合成、密钥库、WebView、Mod 生成、终端、civ6-mcp 服务等），有一项不通过就报错；`selftest --full` 还会真的加载识别模型。`CivMentor.exe gui --screenshot DIR` 打开面板、逐页截图后自动关闭，用来检查界面（截图模式不启动导师，也不读取 agy 账号和会话）。
 
 ### 9.3 命令行
 
 ```powershell
 uv sync --extra gui --extra mentor
+uv run civ-mentor gui                  # 打开控制面板（和 CivMentor.bat 一样）
 uv run civ-mentor init-config          # 生成 ~/.civ6-mcp/mentor.toml（带中文注释）
-uv run civ-mentor set-key openai       # 密钥存进 Windows 凭据管理器
-uv run civ-mentor models sensevoice    # 下载本地识别模型（239 MB；国内可加 --mirror https://hf-mirror.com）
-uv run civ-mentor tools qoder          # 安装 Qoder CN 命令行；然后登录一次（见下）
+uv run civ-mentor set-key openai       # 密钥存进 Windows 凭据管理器；其他接口用它在配置里的名字，例如 siliconflow
+uv run civ-mentor models sensevoice    # 下载本地识别模型到 <工具文件夹>\sensevoice（约 230 MB；国内可加 --mirror https://hf-mirror.com）
+uv run civ-mentor tools qoder          # 安装 Qoder CN 命令行到 <工具文件夹>\qoder；然后登录一次（见下）
 uv run civ-mentor mod install          # 把观察 Mod v2 装进文明6的 Mods 目录
 uv run civ-mentor doctor --online      # 自检：模型、命令行、声卡、识别模型、日志、Mod 指纹、窗口模式
 uv run civ-mentor say "测试一下"        # 听一下合成的声音
@@ -161,7 +168,9 @@ uv run civ-mentor run                  # 启动导师：按住右 Alt 或鼠标�
 uv run civ-mentor bench                # 测合成和模型首字延迟
 ```
 
-Qoder 登录：运行 `~/.civ6-mcp/mentor/bin/qoderclicn.exe` 后输入 `/login`，或在 Qoder CN 账号设置里生成个人访问令牌，用 `civ-mentor set-key qodercn` 保存。
+工具文件夹默认是程序旁边的 `tools`（源码版是仓库里的 `tools\`，已加进 `.gitignore`），可以在面板“组件”页或 `mentor.toml` 的 `[tools] dir` 里改。
+
+Qoder 登录：运行 `<工具文件夹>\qoder\qoderclicn.exe login`（或面板“组件”页的「登录」），也可以在 Qoder CN 账号设置里生成个人访问令牌，用 `civ-mentor set-key qodercn` 保存。
 
 ### 9.4 联机用 Mod
 
@@ -185,7 +194,8 @@ Qoder 登录：运行 `~/.civ6-mcp/mentor/bin/qoderclicn.exe` 后输入 `/login`
 | 导师主循环：识别→模型→边说边合成、打断、深度问题转战略模型、回合开始简报、被宣战即时提醒 | `mentor/brain/` |
 | 字幕 HUD：点击穿透、不抢焦点、不进截图、独占全屏自动隐藏 | `mentor/hud/overlay.py` |
 | 命令行 `civ-mentor` | `mentor/cli.py` |
-| 控制面板：网页界面、本机服务、控制器 | `mentor/gui/` |
+| 控制面板：网页界面、本机服务、控制器、agy 终端 | `mentor/gui/` |
+| 面板里的 agy 顾问、对局归档与回合切换、会话与存储管理 | `mentor/advisor/` |
 | 导师子进程（JSON 行协议） | `mentor/engine.py` |
 | 自检、一键安装任务 | `mentor/checks.py`、`mentor/setup_tasks.py` |
 | 打包：PyInstaller 配置、图标、构建脚本 | `packaging/mentor/` |
@@ -211,3 +221,9 @@ Qoder 登录：运行 `~/.civ6-mcp/mentor/bin/qoderclicn.exe` 后输入 `/login`
   - 打包版 184 MB；`selftest` 全部通过；截图自检 8 个页面正常。
   - `civ_mcp/version.py` 导入时会调用 git：在无控制台的面板/打包版里会闪黑框，已改成不弹窗，打包版直接跳过。
 - 2026-12-20：新增 `tests/test_mentor_panel.py`（52 个：设置表单、本机服务的令牌/Host/Origin/路径穿越/请求体长度、子进程管道、控制器、快捷方式）。其间修了本机服务的一个问题：拒绝请求时没读请求体，连接被复用会把请求体当成下一个请求，直接关连接又会触发 TCP 重置、客户端可能收不到回复；现在先读完请求体再回复，只有长度非法时才关连接（500 次带请求体的拒绝请求压测无一出错）。另修了 `winutil.create_shortcut`：原来在 COM 对象释放前就调用了 `CoUninitialize`（会打印“Win32 exception occurred releasing IUnknown”，偶尔会崩）。mentor 测试共 115 个；全量 1251 通过、2 跳过；按 CI 方式不装 extras 时 1249 通过、4 跳过。mentor 代码已按 CI 的 `ruff format` 格式化（仓库里原有的非 mentor 文件本来就没格式化，CI 的格式检查仍会因为它们失败）。
+- 2026-12-20：按使用反馈改控制面板，并把原来的 agy 顾问窗口并进来：
+  - 「模型」页：可以添加任意 OpenAI 兼容接口（接口地址、key、代理、思考强度的传法、额外参数和请求头、读取模型列表）；三个阶段各有一串备选，每一行选接口、模型、思考强度和是否看图，能单独测试。Qoder CN 和 agy 也能选模型和思考强度。
+  - 下载的工具（语音识别模型、Qoder 命令行）统一放进可设置的工具文件夹，默认是程序旁边的 `tools`。换位置时把已下载的一起移过去；旧位置（数据文件夹里的 `mentor/models`、`mentor/bin`）里的文件会自动移进来。
+  - 原来单独的 agy 顾问窗口（`civ_mcp.gui`、`scripts/launch_gui.bat`、`civ-mcp-gui` 命令）的功能移到面板的「agy 顾问」「对局」页和「工具」页的数据与存储。旧代码和 `tests/test_gui.py` 已删除，对应的测试放进 `tests/test_mentor_advisor.py` 和 `tests/test_matches_and_storage.py`。
+  - 打包版带上 civ6-mcp 服务和终端组件：`CivMentor.exe mcp` 就是 agy 用的 MCP 服务；`selftest` 新增终端（ConPTY）和 MCP 服务（`initialize` 应答）两项检查。打包版不含工具 199 MB。
+  - 测试：全量 1280 通过、2 跳过；按 CI 方式不装 extras 时 1278 通过、4 跳过。另在 WebView2 里跑了 40 项端到端检查：添加接口、读取模型列表、测试、保存（用本机假接口和内存密钥库，不碰真实云端和凭据管理器），以及终端输出、窗口置顶和不透明度、对局与回合切换、设置保存。截图模式 12 个页面正常，README 和文档的截图用的是合成的演示数据。

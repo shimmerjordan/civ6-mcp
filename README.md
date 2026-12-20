@@ -6,17 +6,58 @@ Connect any MCP-compatible client — Claude Code, Codex, Gemini CLI, or your ow
 
 <!-- TODO: Add screenshot or GIF of agent playing -->
 
-## Multiplayer Read-Only Advisor & Desktop GUI (Fork Extension)
+## Multiplayer Advisor & Voice Mentor (Fork Extension)
 
-Playing a **multiplayer game with friends** (even as a client where FireTuner may be disabled)? Check out [docs/multiplayer-advisor.md](docs/multiplayer-advisor.md) for:
+This fork adds two things for playing **multiplayer with friends** on Windows:
+
+- **Civ 6 voice mentor (CivMentor)**: a Chinese-language mentor that answers out loud while you play, with one control panel for everything around it. Its guide below is in Chinese.
+- **A read-only multiplayer advisor**: this MCP server in a read-only, fair-play mode that works as a client in a friend's game. The mentor and the `agy` advisor read the game through it; see [below](#read-only-multiplayer-advisor-mcp).
+
+### 文明6 语音导师（控制面板）
+
+联机时按住说话键提问，导师用语音实时回答，顺带讲解规则。模型、agy 顾问、对局归档、观察 Mod 和下载的工具都在同一个控制面板里管理。
+
+![控制面板主页](docs/images/panel-home.png)
+
+#### 安装
+
+- **打包版（推荐）**：在装了 [uv](https://docs.astral.sh/uv/) 的电脑上，进仓库目录运行 `powershell -ExecutionPolicy Bypass -File packaging\mentor\build.ps1`，会生成 `dist\CivMentor\` 文件夹。把整个文件夹拷到打游戏的电脑上，双击里面的 `CivMentor.exe`。那台电脑不用装 Python。
+- **源码版**：装好 uv，双击仓库根目录的 `CivMentor.bat`。第一次会自动运行 `uv sync --extra gui --extra mentor`，要等几分钟。
+
+两种方式的界面和功能一样。导师跟着面板走：面板窗口要一直开着，关掉面板导师也会停。
+
+#### 使用流程
+
+1. **主页 → 准备工作**：按每一项右边的按钮处理（填 key、下载语音识别模型等）。✗ 是必须处理的，! 是建议处理的。
+2. **模型**：
+   - 「接口与 key」：除了 OpenAI 官方接口，可以添加任意 OpenAI 兼容接口（硅基流动、DeepSeek、阿里云百炼、火山方舟、智谱、Kimi、OpenRouter，或者自己填地址）。填好接口地址和 key 后，点「读取模型列表」。思考强度的传法、每次请求额外带的参数和请求头在「高级」里。key 存在 Windows 凭据管理器，不写进配置文件。
+   - 「各阶段用的模型」：快速回答、深度分析和回合提醒各有一串备选模型，从上到下依次尝试，前一个没有 key、没登录或出错时用下一个。每一行可以选接口、模型、思考强度和是否看图，Qoder CN 和 agy 也一样。点一行的「测试」，会用这一行的设置问一句话。
+   - 最后点「保存模型设置」。如果导师正在运行，点左边的「立即重启」，新设置就会生效。
+3. **观察 Mod**：点「一键安装」。朋友用「生成给朋友的安装包」做出的 zip，解压后双击 `Install-Mod.bat`。房主在主菜单「附加内容」里勾选这个 Mod，再建房间。不装 Mod 也能用，只是建议会笼统一些。
+4. **进游戏**：按住**右 Alt**或**鼠标侧键 2** 说话，松开后导师回答；它说话时再按一下就能打断。说话键、声音、设备和教学强度在「设置」页改。
+5. **agy 顾问**（可选，需要装好 Antigravity 的 `agy` 命令并登录过一次）：点「启动 agy」，在内嵌的终端里和它对话，下面的快捷问题点一下就发过去。「保存并注册」会把只读的 civ6-mcp 注册到 agy，不用手动运行 `agy mcp add`。历史会话可以在终端里接着聊，也可以加备注、压缩、删除，或者按时间批量清理。
+6. **对局**：这里能看到五个数据源的状态。点一下自己的名字，告诉导师和 agy 你是哪位玩家。可以归档当前对局，也可以让 agy 分析某个归档对局的某一回合；复盘时它看不到那一回合之后发生的事。
+7. **组件**：下载的工具（语音识别模型约 230 MB、Qoder 命令行）默认放在程序旁边的 `tools` 文件夹。可以换到别的位置，已经下载的文件会一起移过去。
+
+| 模型：各阶段用的模型 | agy 顾问 |
+|---|---|
+| ![模型页](docs/images/panel-models.png) | ![agy 顾问页](docs/images/panel-advisor.png) |
+
+| 对局 | 组件 |
+|---|---|
+| ![对局页](docs/images/panel-matches.png) | ![组件页](docs/images/panel-components.png) |
+
+各页面的详细说明见 [docs/multiplayer-advisor.md](docs/multiplayer-advisor.md)（第 4 节）；语音导师的设计、命令行 `civ-mentor` 和进度见 [docs/voice-mentor-plan.md](docs/voice-mentor-plan.md)。
+
+### Read-only multiplayer advisor (MCP)
+
+Playing as a client where FireTuner may be disabled? [docs/multiplayer-advisor.md](docs/multiplayer-advisor.md) covers:
 
 - **Strict Read-Only Advisor Mode (`CIV_MCP_READ_ONLY=1`)** + **Fair-Play Fog-of-War Scoping (`CIV_MCP_LOG_SCOPE=fair`)**
 - **5 Zero-Mod-Capable Read-Only Data Channels** (Native Civ 6 CSV/Turn Logs including Tech/Civic/Policy trees + mid-turn `UnitOperations.log` + City-State Envoys, **64KB-Framed `zlib` `.Civ6Save` Deep Unpacker** unlocking 100% of local cities & coordinates, **Zero-Mod Native `Lua.log` Live UI Event Miner**, Live Window Visual Capture + HUD Crops, Optional UI-Only Observer Mod, and MP-Aware FireTuner Probe)
 - **Multiplayer Safety Guards** (waiting-on-humans `MP_WAITING` turn handling, skipping single-player `Network.SaveGame`, blocking accidental `Network.LeaveGame()` / kill / restart)
-- **Resizable, Always-on-Top 4-Tab Desktop GUI (`scripts/launch_gui.bat`)** with live opacity control, an embedded ConPTY `agy` interactive terminal (Turbo mode by default), **Match Archiving + Turn Time-Travel (`T1..N`)**, **Historical `agy` Conversation Management** (resume/alias/note/pin/link/compact/clean), and **Self-Managed Local Storage** (custom `data_dir` migration, ZIP backup export, and safe per-bucket cleanup)
+- **Match Archiving + Turn Time-Travel (`T1..N`)** shared with running agents through `active_context.json`, managed from the control panel's 对局 page
 - **Compact 6-Tool Read-Only Profile (`--profile compact`) + Turn Cache + `civ6_novice_advisor` Prompt** — local `stdio` mode with serialized FireTuner lock (`asyncio.Lock`) and seamless Zero-Mod `.Civ6Save` / CSV / `Lua.log` fallback
-
-![Civ 6 MCP Advisor Desktop GUI](docs/images/advisor-gui.png)
 
 ## Capabilities
 

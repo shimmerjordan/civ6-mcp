@@ -1,8 +1,8 @@
-# Multiplayer Read-Only Advisor Mode & Desktop GUI Companion
+# Multiplayer Read-Only Advisor Mode & Control Panel
 
-`civ6-mcp` includes a **multi-source, read-only Advisor mode**, **multiplayer lobby safety guards**, and a **resizable, always-on-top Desktop GUI with an embedded interactive `agy` terminal**, designed specifically for playing Civilization VI multiplayer (LAN / Internet, as client or host) alongside friends.
+`civ6-mcp` includes a **multi-source, read-only Advisor mode** and **multiplayer lobby safety guards**, designed specifically for playing Civilization VI multiplayer (LAN / Internet, as client or host) alongside friends. On Windows, one **control panel** (`CivMentor.exe`, shared with the Chinese voice mentor) runs it all: an embedded interactive `agy` terminal, match archives with turn time-travel, model settings, the read-only observer mod and the downloaded tools (section 4).
 
-![Civ 6 MCP Advisor Desktop GUI](images/advisor-gui.png)
+![The control panel's agy advisor page](images/panel-advisor.png)
 
 ---
 
@@ -35,7 +35,7 @@ Because Civ 6 runs a deterministic lockstep simulation locally, native CSV logs 
 ### Half-Flushed Multiplayer Turn Handling
 In simultaneous multiplayer, Civ 6 flushes a player's `Player_Stats.csv` row only when that player ends their turn. When some players have already finished Turn `T` while others are still acting:
 * The log reader automatically merges player IDs across matching turns and falls back per-civilization to each player's latest flushed row (tagged `[T{turn}]`) so neither your empire nor your co-op teammate ever disappears mid-turn.
-* `get_mp_advisor_briefing`, `get_log_telemetry`, and the GUI status card report `Turn Sync` (e.g. whether you are still acting mid-turn or waiting on specific human players to finish Turn `T`).
+* `get_mp_advisor_briefing`, `get_log_telemetry`, and the data sources on the control panel's 对局 page report `Turn Sync` (e.g. whether you are still acting mid-turn or waiting on specific human players to finish Turn `T`).
 
 ---
 
@@ -55,28 +55,46 @@ If you disable `CIV_MCP_READ_ONLY` to experiment with active gameplay commands i
 
 ---
 
-## 4. Desktop Companion GUI (Windows)
+## 4. Control Panel (Windows)
 
-The companion desktop app runs locally on `127.0.0.1` (random port + per-session token) using native **Edge WebView2 (`pywebview`) + Windows ConPTY (`pywinpty`) + vendored offline `xterm.js`**.
+The advisor and the Chinese voice mentor share one control panel: `CivMentor.exe` (packaged; the target PC needs no Python) or `CivMentor.bat` (from source). It is a native **Edge WebView2** window (`pywebview`) talking to a loopback server on `127.0.0.1` (random port, a new token every start, Host/Origin checks). The `agy` terminal is a real **Windows ConPTY** (`pywinpty`) drawn by a vendored, offline **`xterm.js`**. The voice mentor runs as a child process of the panel, so closing the panel stops it.
 
-### Features
-* **Freely resizable + Always-on-Top (`📌 置顶`) + Live Opacity slider (`45%–100%`)** — implemented via pure Win32 `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` and `SetLayeredWindowAttributes` to float smoothly over Borderless Windowed Civ 6 with zero UI-thread freeze.
-* **Embedded Interactive `agy` Terminal (Turbo mode by default)** — launches `agy --dangerously-skip-permissions` inside a real PowerShell + ConPTY TTY with 24-bit color, Chinese IME, arrow keys, `/usage`, `/model`, `Ctrl+C` copy / `Ctrl+Shift+V` paste, live resize, and 1-click prompt buttons.
-* **4-Tab Collapsible Management Sidebar**:
-  1. **`⚔️ 顾问` (Advisor & Turn Time-Travel)** — hot-swap between the **Live Match** and any **Archived Match**, scrub the **Turn Slider (`◀` / slider / `▶` / `回到最新`)** across `T1..N` without restarting `agy` (shared via `active_context.json`), fire context-aware 1-click prompts, and monitor all 5 data channels + `agy` Pro quota.
-  2. **`🗂️ 对局` (Match Archives & `.Civ6Save` Browser)** — snapshot the current live match's 18 key Civ 6 turn logs into `<data_dir>/matches/<match_id>/` before Civ 6 overwrites them on restart; rename, switch, or delete archives; browse native `.Civ6Save` folders grouped by campaign (`Multi/auto`, `Multi/auto/prev`, `Single/auto`, manual) with 1-click `看 T{N}` jump.
-  3. **`💬 会话` (Historical `agy` Conversations)** — list, search, and sort saved `agy` sessions (`agy conversations list`), attach custom **alias / note / pinned flag / linked match** (stored in `session_meta.json`), resume any past session straight inside the embedded terminal (`agy --resume <id>`), and run per-session or batch `compact` / `clean`.
-  4. **`⚙️ 设置` (Settings & Self-Managed Storage)** — toggle `CIV_MCP_READ_ONLY`, `fair`/`self`/`all` log scope, click auto-detected human chips to pin `CIV_MCP_LOCAL_PLAYER`, pick `agy` model/effort, sync straight to `agy mcp`, install the optional UI Observer Mod, and **manage local storage**:
-     * Live disk usage breakdown across 6 buckets (archived matches, screen captures, ZIP exports, diary/telemetry/GUI logs, single-player `0_MCP_*` autosaves, and `agy` conversations).
-     * **Custom data directory migration** (`CIV_MCP_DATA_DIR`, non-destructive copy + automatic MCP sync), **1-click ZIP backup export**, **Explorer folder shortcuts**, and **safe per-bucket cleanup** (never touches manual or multiplayer `.Civ6Save` files).
+The sidebar can pin the window on top (**窗口置顶**) and make it translucent (**不透明** 30%–100%), so the panel can float over Civ 6 in borderless windowed mode.
+
+| Page | What it is for |
+|---|---|
+| **主页** | Setup checklist with a fix button on each item; turn, game data, your player, game window and mentor status; the conversation with the mentor (push-to-talk or typed questions) |
+| **模型** | **接口与 key**: OpenAI, any OpenAI-compatible endpoint (presets for SiliconFlow, DeepSeek, DashScope, Volcano Ark, Zhipu, Kimi, OpenRouter, or a custom address) with its base URL, key (kept in Windows Credential Manager), proxy, how the effort is sent, extra request body / headers and model list; Qoder CN and `agy` with their CLIs. **各阶段用的模型**: for each stage (快速回答 fast answers, 深度分析 deep analysis, 回合提醒 turn briefings) an ordered fallback chain where every entry picks provider, model, effort and whether it gets the screenshot, with a per-row test. **语音识别**: local SenseVoice or a cloud endpoint |
+| **设置** | Push-to-talk keys (record a key or a mouse side button), voice, audio devices, teaching level, subtitles, game options |
+| **agy 顾问** | The embedded `agy` terminal with quick prompts, agy's settings, account and quota, saved conversations (below) |
+| **对局** | The five data sources, which player you are, which match and turn the advisor reads, archived matches, save folders (section 4.5) |
+| **观察 Mod** | Install or uninstall the read-only observer mod v2, check its fingerprint, build a zip for friends |
+| **组件** | The tools folder (below), the SenseVoice download (official source or a mirror in China), the Qoder CN CLI (install, log in, list models), `agy` detection |
+| **自检**, **工具**, **日志** | Health checks; voice, microphone and latency tests, a desktop shortcut, folder shortcuts, storage (below), the briefing the mentor sends; logs |
+
+![The models page: a fallback chain per stage](images/panel-models.png)
+
+![Adding an OpenAI-compatible endpoint](images/panel-providers.png)
+
+### The agy advisor page
+
+* **启动 agy** starts `agy` in PowerShell on a ConPTY (24-bit colour, Chinese IME, `/usage`, `/model`, live resize) with the model, effort and permission mode from **agy 设置** (`turbo` by default). **只开终端** opens only the shell. Right-click copies the selection, or pastes when nothing is selected; `Ctrl+C` copies a selection and `Ctrl+Shift+V` pastes.
+* The quick prompts send a ready-made question to the running agy; the first one asks for a briefing of the match and turn picked on the 对局 page.
+* **保存并注册** registers civ6-mcp in agy (`agy mcp add`) with `CIV_MCP_READ_ONLY=1` (unless the tool profile is 全部工具), `CIV_MCP_LOG_SCOPE`, `CIV_MCP_LOCAL_PLAYER` and the data folder. The server it registers is the panel program itself (`CivMentor.exe mcp --profile <profile>`, or `python -m civ_mcp --profile <profile>` from source), so nothing else needs installing. Starting agy from the panel registers it again whenever these settings, or the program's location, have changed.
+* **历史会话** lists agy's saved conversations (`agy conversations list`), sorted by time or size. Each one can be pinned, given a name and a note, linked to the match picked on the 对局 page, or continued in the terminal (`agy --resume <id>`). The selected ones can be compacted or deleted, or old ones cleaned by age while keeping the newest N.
+
+### Tools folder and storage
+
+* **Tools folder** (组件 page): everything the panel downloads (the SenseVoice model, about 230 MB, and Qoder's `qoderclicn.exe`) goes into one folder, by default `tools` next to the program (`dist\CivMentor\tools`, or the repository's `tools\` from source). Moving it moves what was already downloaded; the setting is `[tools] dir` in `mentor.toml`. Rebuilding the exe keeps `dist\CivMentor\tools`.
+* **Storage** (工具 page): disk usage per bucket (archived matches, screen captures, exports, the mentor's logs and records, diary/telemetry logs, single-player `0_MCP_*` autosaves), cleanup of the buckets that are safe to clear (it never touches manual or multiplayer `.Civ6Save` files), a ZIP backup of match archives, conversation notes and settings, and moving the data folder (`CIV_MCP_DATA_DIR`: the data is copied, the old folder is left alone, and the panel uses the new one from its next start).
 
 ---
 
 ## 4.5 Match Archiving & Turn Time-Travel (`active_context.json`)
 
 Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
-* Click **📦 一键归档当前对局** in the `🗂️ 对局` tab to preserve the 18 lightweight turn CSVs/logs (~30–500 KB, skipping 200 MB debug dumps) alongside game setup metadata.
-* Switching the match or dragging the **Turn Slider** updates `<data_dir>/active_context.json`. Both `get_mp_advisor_briefing()` and `get_log_telemetry()` read this context dynamically — so the running `agy` agent immediately inspects **Turn `N`** (including fair-play fog-of-war met-civ filtering **as of Turn `N`**, without leaking later-turn discoveries or live FireTuner/save-header data!).
+* Click **归档当前对局** on the control panel's **对局** page (optionally with a name) to preserve the 18 lightweight turn CSVs/logs (~30–500 KB, skipping 200 MB debug dumps) alongside game setup metadata into `<data_dir>/matches/<match_id>/`. Archives can be renamed, deleted, or opened with **分析这一局**; the same page lists the `.Civ6Save` folders grouped by campaign (`Multi/auto`, `Multi/auto/prev`, `Single/auto`, manual).
+* Picking another match or turn under **agy 分析哪一局** (match list + turn slider + **回到最新**) updates `<data_dir>/active_context.json`. Both `get_mp_advisor_briefing()` and `get_log_telemetry()` read this context dynamically — so the running `agy` agent immediately inspects **Turn `N`** (including fair-play fog-of-war met-civ filtering **as of Turn `N`**, without leaking later-turn discoveries or live FireTuner/save-header data!).
 * You can also ask `agy` directly in chat: *"Switch to turn 35 of the archived match and analyze why our science slowed down"* — it will invoke `list_matches_and_turns()` and `switch_advisor_context(match_id=..., turn=35)`.
 
 ---
@@ -100,37 +118,40 @@ Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
    cd civ6-mcp
    ```
 
-3. **Installing dependencies (including GUI extras)**
-   ```powershell
-   uv sync --extra gui
-   ```
-   > **Tip (`os error 32` on `civ-mcp.exe`):** If `agy` or your IDE currently has a background `civ-mcp.exe` process running, Windows may lock that file during `uv sync`. Either close the client holding `civ-mcp.exe` first, or install GUI packages directly into the venv without touching the executable:
-   > ```powershell
-   > uv pip install pywebview pywinpty
-   > ```
+3. **Installing the control panel**
+   * **Packaged (no Python on the game PC):** on a PC with uv, run `powershell -ExecutionPolicy Bypass -File packaging\mentor\build.ps1` in the clone. Copy the whole `dist\CivMentor\` folder to the game PC.
+   * **From source:** double-click `CivMentor.bat` in the clone. The first time, it runs:
+     ```powershell
+     uv sync --extra gui --extra mentor
+     ```
+   > **Tip (`os error 32` on `civ-mcp.exe`):** If `agy` or your IDE has a background `civ-mcp.exe` running (from a civ6-mcp registered by hand as in step 4), Windows may lock that file during `uv sync`. Close the client holding it first. The panel's own registration runs `python -m civ_mcp`, which never locks `civ-mcp.exe`.
 
-4. **Registering `civ6` in `agy` (Read-Only Multiplayer Advisor Mode)**
+4. **Registering civ6-mcp in `agy` (Read-Only Multiplayer Advisor Mode)**
+   On the panel's **agy 顾问** page, pick the tool profile (只读 = `readonly`, 只读精简 = `compact`, 全部工具 = `full`), the scope and your player, then click **保存并注册**. It runs `agy mcp add` for you (section 4), and starting agy from the panel registers it again whenever those settings change.
+
+   To register by hand instead, for an `agy` you run outside the panel:
    ```powershell
    agy mcp add --env CIV_MCP_READ_ONLY=1 --env CIV_MCP_LOG_SCOPE=fair civ6 -- uv run --directory F:\Games\civ6-mcp civ-mcp
    ```
-   *(Replace `F:\Games\civ6-mcp` with your actual clone path. To pin your player slot in multi-human games, add `--env "CIV_MCP_LOCAL_PLAYER=your_nickname_or_civ"`, or configure it directly inside the GUI sidebar.)*
+   *(Replace `F:\Games\civ6-mcp` with your actual clone path. To pin your player slot in multi-human games, add `--env "CIV_MCP_LOCAL_PLAYER=your_nickname_or_civ"`.)*
 
-5. **Launching the Desktop GUI**
-   * Double-click `scripts\launch_gui.bat` (uses `pythonw.exe` for a clean window with no background console; diagnostic logs go to `~/.civ6-mcp/gui.log`), or run:
-     ```powershell
-     .\.venv\Scripts\python.exe -m civ_mcp.gui
-     ```
+5. **Opening the control panel**
+   * Packaged: double-click `CivMentor.exe` in the `CivMentor` folder (the 工具 page can put a shortcut on the desktop).
+   * From source: double-click `CivMentor.bat`, or run `uv run civ-mentor gui`.
+   * Logs: the 日志 page; on disk, `<data folder>\mentor\engine.log` (the mentor) and `gui-console.log` (the panel). The data folder is `~/.civ6-mcp` unless you moved it.
 
 6. **Recommended Civ 6 Settings**
-   * **Display Mode:** **Borderless Windowed** (`FullScreen 2`) — required so the always-on-top GUI can float above the game and `capture_game_screen` can grab frames cleanly.
+   * **Display Mode:** **Borderless Windowed** (`FullScreen 2`) — required so the always-on-top control panel can float above the game and `capture_game_screen` can grab frames cleanly.
    * **Auto End Turn:** **Disabled** (`AutoEndTurn 0`).
    * **Tuner (`EnableTuner`):** If you only use **Native Logs + Screen Capture + AutoSave Headers** in read-only advisor mode, you do **not** even need `EnableTuner 1` (Steam achievements stay enabled!). If you also want FireTuner (`4318`), enable Tuner in game options or set `EnableTuner 1` in `%LOCALAPPDATA%\Firaxis Games\Sid Meier's Civilization VI\AppOptions.txt`.
    * **Relocated Documents Folder (e.g., `E:\Documents` / OneDrive):** Automatically resolved via Windows Shell Folders registry — no manual path config required.
 
-7. **Optional: Installing the Read-Only UI Observer Mod**
+7. **Optional: Installing a Read-Only Observer Mod**
    If FireTuner is unavailable in your multiplayer lobby and you want exact per-city production queues and unit positions without screenshots:
-   * Click **🧩 安装可选 UI 观测 Mod 到游戏目录** in the GUI sidebar, or manually copy `mods/civ6_mcp_observer` into `<Documents>\My Games\Sid Meier's Civilization VI\Mods\civ6_mcp_observer`.
-   * Enable **Civ6 MCP Observer (Read-Only)** in Civ 6 → **Additional Content → Mods** (`AffectsSavedGames=0`, read-only `InGame` UI script).
+   * **Observer mod v2 (for the voice mentor):** click **一键安装** on the panel's **观察 Mod** page (or `civ-mentor mod install`). It is generated from `src/civ_mcp/lua/` into `mods/civ6_mcp_observer_v2/` and checked read-only before every install. **生成给朋友的安装包** builds a zip with `Install-Mod.bat` for friends. Everyone installs the same fingerprint, and the host enables **Civ6 MCP Observer v2 (Read-Only)** under **Additional Content** before creating the lobby.
+   * **UI Observer Mod v1 (read by the `get_observer_snapshot` tool):** copy `mods/civ6_mcp_observer` by hand into `<Documents>\My Games\Sid Meier's Civilization VI\Mods\civ6_mcp_observer`, then enable **Civ6 MCP Observer (Read-Only)** in Civ 6 → **Additional Content → Mods** (`AffectsSavedGames=0`, read-only `InGame` UI script).
+
+![The observer mod page](images/panel-mod.png)
 
 ---
 
@@ -152,7 +173,7 @@ Because Civ 6 overwrites `Logs/*.csv` whenever the game restarts:
 
 ## 7. Compact 6-Tool Read-Only Profile (`--profile compact`) & Southbound Verification
 
-`civ-mcp` runs strictly as a local `stdio` MCP server (with Windows UTF-8 stream hygiene and rotating logs in `~/.civ6-mcp/logs/civ6-mcp.log`). In addition to full `readonly` mode, you can select `--profile compact` (or `CIV_MCP_ADVISOR_PROFILE=compact` in the GUI Settings tab) to expose only 6 high-density pure read-only advisor tools with turn-level memory caching:
+`civ-mcp` runs strictly as a local `stdio` MCP server (with Windows UTF-8 stream hygiene and rotating logs in `~/.civ6-mcp/logs/civ6-mcp.log`). In addition to full `readonly` mode, you can select `--profile compact` (`CIV_MCP_ADVISOR_PROFILE=compact`, or the 只读精简 tool profile on the control panel's agy 顾问 page) to expose only 6 high-density pure read-only advisor tools with turn-level memory caching:
 
 1. `get_turn_briefing(force_refresh=False)` — Compact single-shot empire snapshot (<= 3,800 chars).
 2. `get_cities_detail(force_refresh=False)` — Population, housing, amenities, yields, districts, remaining specialty district slots, build queues & governors.
