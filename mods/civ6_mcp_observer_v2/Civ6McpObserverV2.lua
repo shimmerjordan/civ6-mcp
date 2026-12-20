@@ -6,7 +6,8 @@
 -- picks it up. It never calls Request*/Set*/Change* game functions, sends
 -- no network messages and stores nothing in the save (AffectsSavedGames=0).
 -- Its launch-bar button opens the 局势速览 panel, which shows the same
--- player-visible data and changes nothing but its own controls.
+-- player-visible data and changes nothing but its own controls. It also
+-- notes the map tile the mouse rests on, as the game's plot tooltip shows it.
 
 local MARK = "CIV6_MCP_OBS|2|"
 local CHUNK = 800
@@ -1548,6 +1549,116 @@ local function cityFocus(pid, cityID, selected)
         pop = c:GetPopulation(), producing = producing })
 end
 
+-- The tile under the mouse, once the mouse has rested on it for a moment.
+-- It holds what the game's own plot tooltip shows: nothing about tiles the
+-- player has not explored, only resources the player can see, and units only
+-- on tiles in view.
+local CURSOR_DWELL = 0.75
+local CURSOR_RESEND = 60
+local CURSOR_MAX_UNITS = 6
+local g_cursorPlot = -1
+local g_cursorSince = 0
+local g_cursorSent = -1
+local g_cursorSentAt = 0
+
+local function rowName(row)
+    if row == nil then return nil end
+    local ok, s = pcall(function() return Locale.Lookup(row.Name) end)
+    if ok and s ~= nil then return tostring(s) end
+    return tostring(row.Name)
+end
+
+local function ownerName(pid, owner)
+    if owner == pid then return "你" end
+    local name = nil
+    pcall(function() if Players[owner]:IsBarbarian() then name = "蛮族" end end)
+    if name ~= nil then return name end
+    pcall(function()
+        if Players[pid]:GetDiplomacy():HasMet(owner) then
+            name = tostring(Locale.Lookup(PlayerConfigurations[owner]:GetCivilizationShortDescription()))
+        end
+    end)
+    return name or "还没见过的文明"
+end
+
+local function plotInfo(plotID)
+    local pid = me()
+    local plot = Map.GetPlotByIndex(plotID)
+    local vis = PlayersVisibility[pid]
+    if plot == nil or vis == nil then return nil end
+    local x, y = plot:GetX(), plot:GetY()
+    local data = { x = x, y = y }
+    if not vis:IsRevealed(x, y) then
+        data.seen = false
+        return data
+    end
+    data.visible = vis:IsVisible(x, y) == true
+    pcall(function() data.terrain = rowName(GameInfo.Terrains[plot:GetTerrainType()]) end)
+    pcall(function() data.feature = rowName(GameInfo.Features[plot:GetFeatureType()]) end)
+    pcall(function() if plot:IsRiver() then data.river = true end end)
+    pcall(function() if plot:IsCoastalLand() then data.coast = true end end)
+    pcall(function()
+        local row = GameInfo.Resources[plot:GetResourceType()]
+        if row ~= nil and Players[pid]:GetResources():IsResourceVisible(row.Hash) then data.resource = rowName(row) end
+    end)
+    pcall(function() data.improvement = rowName(GameInfo.Improvements[plot:GetImprovementType()]) end)
+    pcall(function() if plot:IsImprovementPillaged() then data.pillaged = true end end)
+    pcall(function() data.district = rowName(GameInfo.Districts[plot:GetDistrictType()]) end)
+    pcall(function() data.wonder = rowName(GameInfo.Buildings[plot:GetWonderType()]) end)
+    pcall(function()
+        local owner = plot:GetOwner()
+        if owner ~= nil and owner >= 0 then data.owner = ownerName(pid, owner) end
+    end)
+    pcall(function()
+        local c = Cities.GetPlotPurchaseCity(plot)
+        if c ~= nil then data.city = tostring(Locale.Lookup(c:GetName())) end
+    end)
+    pcall(function()
+        local ys = {}
+        for row in GameInfo.Yields() do
+            local v = plot:GetYield(row.Index)
+            if v ~= nil and v > 0 then ys[#ys + 1] = rowName(row) .. " " .. v end
+        end
+        if #ys > 0 then data.yields = table.concat(ys, "、") end
+    end)
+    pcall(function()
+        local units = civmcpObsUnitsAt(x, y)
+        if units == nil then return end
+        local list, more = {}, 0
+        for u in units:Units() do
+            if #list < CURSOR_MAX_UNITS then
+                local hp = u:GetMaxDamage() - u:GetDamage()
+                list[#list + 1] = ownerName(pid, u:GetOwner()) .. "的" .. (rowName(GameInfo.Units[u:GetType()]) or "单位")
+                    .. "（生命 " .. hp .. "）"
+            else
+                more = more + 1
+            end
+        end
+        if more > 0 then list[#list + 1] = "另有 " .. more .. " 个单位" end
+        if #list > 0 then data.units = list end
+    end)
+    return data
+end
+
+local function cursorTick()
+    local overWorld = true
+    pcall(function() overWorld = UIManager:GetMouseOverWorld() ~= false end)
+    if not overWorld then return end -- over a panel: keep the last tile
+    local id = UI.GetCursorPlotID()
+    if id == nil or id < 0 then return end
+    if id ~= g_cursorPlot then
+        g_cursorPlot = id
+        g_cursorSince = g_clock
+        return
+    end
+    if g_clock - g_cursorSince < CURSOR_DWELL then return end
+    if id == g_cursorSent and g_clock - g_cursorSentAt < CURSOR_RESEND then return end
+    g_cursorSent = id
+    g_cursorSentAt = g_clock
+    local data = plotInfo(id)
+    if data ~= nil then frame("fo", "cursor", 0, 1, 1, esc(json(data))) end
+end
+
 local function OnUpdate(dt)
     if type(dt) ~= "number" then dt = TICK end
     g_updates = g_updates + 1
@@ -1562,6 +1673,7 @@ local function OnUpdate(dt)
     if g_tickAcc >= TICK then
         g_tickAcc = 0
         pcall(step)
+        pcall(cursorTick)
         if g_panelTick ~= nil then pcall(g_panelTick) end
     end
 end
@@ -1579,20 +1691,72 @@ end
 -- Everything shown is what the local player can see anyway: their own
 -- empire, their notifications and units on plots they can see. The only
 -- setters are the ui* helpers, used on this mod's controls and on the launch
--- bar's backing when the button is added. 请导师分析本回合 prints a request
--- for the civ-mentor helper on this PC; the answer comes as speech and in
--- the mentor's caption (nothing can be sent back into the game).
+-- bar's backing when the button is added. The 局势/建议 lines at the top
+-- come from fixed rules over the same data. 请导师分析本回合 and the
+-- 思考深度 buttons print a request for the civ-mentor helper on this PC; the
+-- answer comes as speech and in the mentor's caption (nothing can be sent
+-- back into the game).
 -- ===========================================================================
 local DIGEST_RADIUS = 3
-local DIGEST_MAX_CITIES = 12
-local DIGEST_MAX_NOTES = 10
 local ASK_GAP = 8
+local DEPTH_GAP = 3
+local RICH_GOLD = 400
+local RICH_FAITH = 200
+local STATUS_DEFAULT = "只显示你自己看得到的信息。局势和建议按固定规则算出；想听导师细说，点“请导师分析本回合”。"
 local g_launch = nil
 local g_panelOpen = false
 local g_panelDirty = false
 local g_panelAt = -1000
 local g_askAt = nil
+local g_depthAsked = nil
+local g_depthAt = nil
 local g_rowsByHash = nil
+
+local DEPTH_BUTTONS = {
+    { level = "fast", label = "快", id = "DepthFast" },
+    { level = "normal", label = "中", id = "DepthNormal" },
+    { level = "deep", label = "深", id = "DepthDeep" },
+}
+
+-- End-turn blockers in the few words the advice uses. The unit chores
+-- (third field) come up every turn, so they only count when nothing else does.
+local BLOCK_ACTIONS = {
+    { "ENDTURN_BLOCKING_RESEARCH", "选科技" },
+    { "ENDTURN_BLOCKING_CIVIC", "选市政" },
+    { "ENDTURN_BLOCKING_PRODUCTION", "给城市选生产" },
+    { "ENDTURN_BLOCKING_FILL_CIVIC_SLOT", "填满政策卡槽" },
+    { "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE", "看看要不要换政体" },
+    { "ENDTURN_BLOCKING_PANTHEON", "选万神殿" },
+    { "ENDTURN_BLOCKING_RELIGION", "创立宗教" },
+    { "ENDTURN_BLOCKING_BELIEF", "选宗教信条" },
+    { "ENDTURN_BLOCKING_GOVERNOR_APPOINTMENT", "任命总督" },
+    { "ENDTURN_BLOCKING_GOVERNOR_PROMOTION", "升级总督" },
+    { "ENDTURN_BLOCKING_GOVERNOR_IDLE", "给闲着的总督安排城市" },
+    { "ENDTURN_BLOCKING_GIVE_INFLUENCE_TOKEN", "派使者" },
+    { "ENDTURN_BLOCKING_CLAIM_GREAT_PERSON", "招募伟人" },
+    { "ENDTURN_BLOCKING_COMMEMORATION_AVAILABLE", "选时代纪念" },
+    { "ENDTURN_BLOCKING_CONSIDER_RAZE_CITY", "决定占下的城市留还是烧" },
+    { "ENDTURN_BLOCKING_CONSIDER_DISLOYAL_CITY", "处理不忠诚的城市" },
+    { "ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION", "在世界议会投票" },
+    { "ENDTURN_BLOCKING_WORLD_CONGRESS_LOOK", "看世界议会的结果" },
+    { "ENDTURN_BLOCKING_EMERGENCY_NEEDS_ATTENTION", "处理紧急状况" },
+    { "ENDTURN_BLOCKING_ARTIFACT", "选文物" },
+    { "ENDTURN_BLOCKING_SPY_CHOOSE_ESCAPE_ROUTE", "给间谍选逃跑路线" },
+    { "ENDTURN_BLOCKING_SPY_CHOOSE_DRAGNET_PRIORITY", "给间谍选重点" },
+    { "ENDTURN_BLOCKING_UNIT_PROMOTION", "给单位升级", true },
+    { "ENDTURN_BLOCKING_UNITS", "给单位下命令", true },
+    { "ENDTURN_BLOCKING_UNIT_NEEDS_ORDERS", "给单位下命令", true },
+    { "ENDTURN_BLOCKING_STACKED_UNITS", "分开叠在一起的单位", true },
+}
+
+-- City problems, one line per kind in 值得注意.
+local NOTE_KINDS = {
+    { "noprod", "没有在生产" },
+    { "starving", "缺粮，人口会减少" },
+    { "loyalty", "忠诚度在下降" },
+    { "amenity", "宜居度不够" },
+    { "housing", "住房满了，长人会变慢" },
+}
 
 local function uiText(c, s) if c ~= nil then c:SetText(s) end end
 local function uiHide(c, h) if c ~= nil then c:SetHide(h) end end
@@ -1622,12 +1786,21 @@ local function signed(v)
 end
 
 local function red(s) return "[COLOR_Civ6Red]" .. s .. "[ENDCOLOR]" end
-local function head(s) return "[COLOR:ResGoldLabelCS]【" .. s .. "】[ENDCOLOR]" end
+local function tag(s) return "[COLOR:ResGoldLabelCS]" .. s .. "[ENDCOLOR]" end
+local function head(s) return tag("【" .. s .. "】") end
 
 local function civName(pid)
     return tostring(try(function()
         return Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
     end, "玩家" .. tostring(pid)))
+end
+
+-- "A、B", or past `most` names "A、B 等 5 座城".
+local function joinNames(list, most)
+    if #list <= most then return table.concat(list, "、") end
+    local first = {}
+    for i = 1, most do first[i] = list[i] end
+    return table.concat(first, "、") .. " 等 " .. #list .. " 座城"
 end
 
 local function productionRow(hash)
@@ -1673,6 +1846,84 @@ local function blocking(types, ...)
     return false
 end
 
+-- The blockers as short chores: the main ones and the unit ones.
+local function blockActions(types)
+    local main, units, seen = {}, {}, {}
+    if EndTurnBlockingTypes == nil then return main, units end
+    for _, item in ipairs(BLOCK_ACTIONS) do
+        local v = EndTurnBlockingTypes[item[1]]
+        if v ~= nil and types[v] and not seen[item[2]] then
+            seen[item[2]] = true
+            if item[3] then units[#units + 1] = item[2] else main[#main + 1] = item[2] end
+        end
+    end
+    return main, units
+end
+
+-- Turns left on the civic being studied. The game's civics tree asks
+-- GetTurnsToProgressCivic; the other two ways are fallbacks.
+local function civicTurns(culture, idx)
+    local t = tonumber(try(function() return culture:GetTurnsToProgressCivic(idx) end, nil)) or -1
+    if t <= 0 then t = tonumber(try(function() return culture:GetTurnsLeftOnCurrentCivic() end, nil)) or -1 end
+    if t <= 0 then
+        t = tonumber(try(function()
+            local rate = culture:GetCultureYield()
+            if rate <= 0 then return nil end
+            return math.max(1, math.ceil((culture:GetCultureCost(idx) - culture:GetCulturalProgress(idx)) / rate))
+        end, nil)) or -1
+    end
+    if t <= 0 then return "?" end
+    return t
+end
+
+-- Era score against the dark and golden age lines, and how long the era has left
+-- (worked out the way the game's own era panel does it).
+local function eraInfo(pid, turn)
+    if Game.GetEras == nil then return nil end
+    local eras = Game.GetEras()
+    local info = { name = loc(GameInfo.Eras[eras:GetCurrentEra()]) }
+    local score = eras:GetPlayerCurrentScore(pid)
+    local dark = eras:GetPlayerDarkAgeThreshold(pid)
+    local golden = eras:GetPlayerGoldenAgeThreshold(pid)
+    local left = nil
+    local countdown = (tonumber(try(function() return eras:GetNextEraCountdown() end, nil)) or -1) + 1
+    if countdown > 0 then
+        left = countdown .. " 回合后进入新时代"
+    else
+        local lo = tonumber(try(function() return eras:GetCurrentEraMinimumEndTurn() end, nil))
+        local hi = tonumber(try(function() return eras:GetCurrentEraMaximumEndTurn() end, nil))
+        if lo ~= nil and hi ~= nil and hi > 0 then
+            lo, hi = lo - turn, hi - turn
+            local wait = tonumber(try(function() return GlobalParameters.NEXT_ERA_TURN_COUNTDOWN end, nil))
+            if wait ~= nil and lo < wait then lo = wait end
+            if hi < 0 then hi = 0 end
+            if lo >= hi then
+                left = "本时代最多还剩 " .. hi .. " 回合"
+            else
+                left = "本时代还剩 " .. lo .. "–" .. hi .. " 回合"
+            end
+        end
+    end
+    local line = "时代分 " .. num(score) .. "（黑暗线 " .. num(dark) .. " · 黄金线 " .. num(golden) .. "）："
+    if score < dark then
+        info.darkRisk = true
+        info.clause = "时代分还差 " .. num(dark - score) .. " 分才能避开黑暗时代"
+        line = line .. red("还差 " .. num(dark - score) .. " 分才能避开黑暗时代")
+    elseif score < golden then
+        info.clause = "离黄金时代还差 " .. num(golden - score) .. " 分"
+        line = line .. info.clause
+    else
+        info.clause = "时代分已够黄金时代"
+        line = line .. "已够黄金时代"
+    end
+    if left ~= nil then
+        info.clause = info.clause .. "（" .. left .. "）"
+        line = line .. "（" .. left .. "）"
+    end
+    info.line = line
+    return info
+end
+
 local function cityLine(c, note)
     local name = tostring(Locale.Lookup(c:GetName()))
     local pop = c:GetPopulation()
@@ -1691,14 +1942,14 @@ local function cityLine(c, note)
         parts[#parts + 1] = "[ICON_Production]" .. producing
     else
         parts[#parts + 1] = red("[ICON_Production]没有在生产")
-        note(name .. "没有在生产")
+        note("noprod", name)
     end
     pcall(function()
         local g = c:GetGrowth()
         local surplus = g:GetFoodSurplus()
         if surplus < 0 then
             parts[#parts + 1] = red("[ICON_Food]缺粮 " .. num(surplus))
-            note(name .. "缺粮，人口会减少")
+            note("starving", name, name .. "（每回合 " .. num(surplus) .. "）")
         else
             local turns = g:GetTurnsUntilGrowth()
             if turns ~= nil and turns > 0 then parts[#parts + 1] = "[ICON_Food]" .. turns .. " 回合后长人" end
@@ -1706,12 +1957,12 @@ local function cityLine(c, note)
         local housing = g:GetHousing()
         if pop >= housing then
             parts[#parts + 1] = red("[ICON_Housing]" .. pop .. "/" .. num(housing))
-            note(name .. "住房满了，长人会变慢")
+            note("housing", name, name .. "（" .. pop .. "/" .. num(housing) .. "）")
         end
         local have, need = g:GetAmenities(), g:GetAmenitiesNeeded()
         if have < need then
             parts[#parts + 1] = red("[ICON_Amenities]" .. num(have) .. "/" .. num(need))
-            note(name .. "宜居度不够（" .. num(have) .. "/" .. num(need) .. "）")
+            note("amenity", name, name .. "（" .. num(have) .. "/" .. num(need) .. "）")
         end
     end)
     pcall(function()
@@ -1720,7 +1971,7 @@ local function cityLine(c, note)
         local perTurn = identity:GetLoyaltyPerTurn()
         if perTurn < 0 then
             parts[#parts + 1] = red("忠诚 " .. num(identity:GetLoyalty()) .. "（" .. num(perTurn) .. "/回合）")
-            note(name .. "忠诚度在下降（每回合 " .. num(perTurn) .. "）")
+            note("loyalty", name, name .. "（每回合 " .. num(perTurn) .. "）")
         end
     end)
     return table.concat(parts, " · ")
@@ -1780,30 +2031,83 @@ local function unitSummary(p)
     return total, hurt, list
 end
 
+-- The two lines at the top: where things stand and what to do first.
+local function summarize(f)
+    local s
+    if #f.wars > 0 then
+        s = "正和" .. table.concat(f.wars, "、") .. "交战"
+        if #f.threatCities > 0 then s = s .. "，" .. joinNames(f.threatCities, 2) .. "附近有敌军" end
+    elseif #f.threatCities > 0 then
+        s = joinNames(f.threatCities, 2) .. "附近有敌军或蛮族"
+    else
+        s = "没有战事"
+    end
+    s = s .. "；" .. f.cityCount .. " 座城"
+    if f.goldPT < 0 then s = s .. "，金币每回合 " .. num(f.goldPT) end
+    if f.era ~= nil then s = s .. "，" .. f.era.clause end
+    s = s .. "。"
+
+    local picks = {}
+    local function pick(t) if #picks < 2 then picks[#picks + 1] = t end end
+    local g = f.groups
+    if #f.threatCities > 0 then pick("守住" .. joinNames(f.threatCities, 2)) end
+    if #f.blockMain > 0 then pick(table.concat(f.blockMain, "、")) end
+    if #g.noprod > 0 and not f.productionBlocked then pick("给" .. joinNames(g.noprod, 3) .. "选生产") end
+    if #g.starving > 0 then pick("调整" .. joinNames(g.starving, 2) .. "的工作地块，别再缺粮") end
+    if #g.loyalty > 0 then pick("稳住" .. joinNames(g.loyalty, 2) .. "的忠诚度") end
+    if f.goldPT < 0 then pick("把每回合的金币收入扭正") end
+    if f.era ~= nil and f.era.darkRisk then pick("多拿时代分，避开黑暗时代") end
+    if f.faith >= RICH_FAITH then pick("花掉攒下的 " .. num(f.faith) .. " 信仰") end
+    if f.gold >= RICH_GOLD then pick("花掉攒下的 " .. num(f.gold) .. " 金币") end
+    if #g.amenity > 0 then pick("解决" .. joinNames(g.amenity, 2) .. "的宜居度") end
+    if #g.housing > 0 then pick("给" .. joinNames(g.housing, 2) .. "加住房") end
+    if f.governors > 0 then pick("用掉 " .. f.governors .. " 个总督头衔") end
+    if f.envoys > 0 then pick("派出 " .. f.envoys .. " 个使者") end
+    if f.hurt > 0 and (#f.wars > 0 or #f.threatCities > 0) then pick("让受伤的单位先回血") end
+    if #f.blockUnits > 0 then pick(table.concat(f.blockUnits, "、")) end
+    local advice
+    if #picks == 0 then
+        advice = "没有急事，按计划发展；可以想想下一个区域或奇观。"
+    elseif #picks == 1 then
+        advice = picks[1] .. "。"
+    else
+        advice = "先" .. picks[1] .. "，再" .. picks[2] .. "。"
+    end
+    return s, advice
+end
+
 -- The panel's text (a list of lines) and its title.
 local function digest()
     local pid = me()
     local p = Players[pid]
     if p == nil then return { "现在没有可以查看的玩家（观战或自动游戏中）。" }, "局势速览" end
     local turn = curTurn()
-    local out, notes = {}, {}
-    local function add(s) out[#out + 1] = s end
-    local function note(s) notes[#notes + 1] = "[ICON_Bullet]" .. s end
+    local groups, details, extra = {}, {}, {}
+    for _, k in ipairs(NOTE_KINDS) do
+        groups[k[1]] = {}
+        details[k[1]] = {}
+    end
+    local function note(kind, name, detail)
+        groups[kind][#groups[kind] + 1] = name
+        details[kind][#details[kind] + 1] = detail or name
+    end
+    local f = { groups = groups, wars = {}, threatCities = {}, cityCount = 0, governors = 0, envoys = 0, hurt = 0 }
 
-    local goldPT = try(function()
+    f.goldPT = tonumber(try(function()
         local t = p:GetTreasury()
         return t:GetGoldYield() - t:GetTotalMaintenance()
-    end, 0)
+    end, 0)) or 0
+    f.gold = tonumber(try(function() return p:GetTreasury():GetGoldBalance() end, 0)) or 0
+    f.faith = tonumber(try(function() return p:GetReligion():GetFaithBalance() end, 0)) or 0
     local yields = "[ICON_Science]" .. num(try(function() return p:GetTechs():GetScienceYield() end, 0))
         .. "  [ICON_Culture]" .. num(try(function() return p:GetCulture():GetCultureYield() end, 0))
-        .. "  [ICON_Gold]" .. num(try(function() return p:GetTreasury():GetGoldBalance() end, 0))
-        .. "（" .. (goldPT < 0 and red(signed(goldPT)) or signed(goldPT)) .. "）"
-        .. "  [ICON_Faith]" .. num(try(function() return p:GetReligion():GetFaithBalance() end, 0))
+        .. "  [ICON_Gold]" .. num(f.gold)
+        .. "（" .. (f.goldPT < 0 and red(signed(f.goldPT)) or signed(f.goldPT)) .. "）"
+        .. "  [ICON_Faith]" .. num(f.faith)
         .. "（" .. signed(try(function() return p:GetReligion():GetFaithYield() end, 0)) .. "）"
     local favor = try(function() return p:GetFavor() end, nil) -- Gathering Storm only
     if favor ~= nil then yields = yields .. "  [ICON_Favor]" .. num(favor) end
-    add(yields)
-    if goldPT < 0 then note("金币每回合 " .. num(goldPT) .. "，存款会越来越少") end
+    if f.goldPT < 0 then extra[#extra + 1] = "金币每回合 " .. num(f.goldPT) .. "，存款会越来越少" end
 
     local research, civic = red("研究：还没选"), red("市政：还没选")
     pcall(function()
@@ -1817,41 +2121,29 @@ local function digest()
         local culture = p:GetCulture()
         local idx = culture:GetProgressingCivic()
         if idx ~= nil and idx >= 0 then
-            civic = "市政：" .. loc(GameInfo.Civics[idx]) .. "（" .. try(function() return culture:GetTurnsLeftOnCurrentCivic() end, "?") .. " 回合）"
+            civic = "市政：" .. loc(GameInfo.Civics[idx]) .. "（" .. civicTurns(culture, idx) .. " 回合）"
         end
     end)
-    add(research .. "    " .. civic)
 
-    local eraName = nil
-    pcall(function()
-        if Game.GetEras == nil then return end
-        local eras = Game.GetEras()
-        eraName = loc(GameInfo.Eras[eras:GetCurrentEra()])
-        local score = eras:GetPlayerCurrentScore(pid)
-        local dark = eras:GetPlayerDarkAgeThreshold(pid)
-        local golden = eras:GetPlayerGoldenAgeThreshold(pid)
-        local line = "时代分 " .. num(score) .. "（黑暗线 " .. num(dark) .. " · 黄金线 " .. num(golden) .. "）："
-        if score < dark then
-            line = line .. red("还差 " .. num(dark - score) .. " 分才能避开黑暗时代")
-        elseif score < golden then
-            line = line .. "离黄金时代还差 " .. num(golden - score) .. " 分"
-        else
-            line = line .. "已够黄金时代"
-        end
-        add(line)
-    end)
+    local era = nil
+    pcall(function() era = eraInfo(pid, turn) end)
+    f.era = era
 
     local blockLines, blockTypes = blockers(pid)
+    f.blockMain, f.blockUnits = blockActions(blockTypes)
+    f.productionBlocked = blocking(blockTypes, "ENDTURN_BLOCKING_PRODUCTION")
 
-    local cityLines, threats, cityCount = {}, {}, 0
+    local cityLines, threats = {}, {}
     pcall(function()
         for _, c in p:GetCities():Members() do
-            cityCount = cityCount + 1
+            f.cityCount = f.cityCount + 1
             local ok, text = pcall(cityLine, c, note)
-            if ok and cityCount <= DIGEST_MAX_CITIES then cityLines[#cityLines + 1] = text end
+            if ok then cityLines[#cityLines + 1] = text end
             local okNear, near = pcall(threatsNear, pid, c)
             if okNear and #near > 0 then
-                threats[#threats + 1] = red(tostring(Locale.Lookup(c:GetName())) .. "附近：" .. table.concat(near, "、"))
+                local name = tostring(Locale.Lookup(c:GetName()))
+                f.threatCities[#f.threatCities + 1] = name
+                threats[#threats + 1] = red(name .. "附近：" .. table.concat(near, "、"))
             end
         end
     end)
@@ -1861,26 +2153,48 @@ local function digest()
         local governors = p:GetGovernors()
         local free = governors:GetGovernorPoints() - governors:GetGovernorPointsSpent()
         if free > 0 and not blocking(blockTypes, "ENDTURN_BLOCKING_GOVERNOR_APPOINTMENT", "ENDTURN_BLOCKING_GOVERNOR_PROMOTION") then
-            note("有 " .. free .. " 个总督头衔还没用")
+            f.governors = free
+            extra[#extra + 1] = "有 " .. free .. " 个总督头衔还没用"
         end
     end)
     pcall(function()
         local tokens = p:GetInfluence():GetTokensToGive()
         if tokens > 0 and not blocking(blockTypes, "ENDTURN_BLOCKING_GIVE_INFLUENCE_TOKEN") then
-            note("有 " .. tokens .. " 个使者可以派")
+            f.envoys = tokens
+            extra[#extra + 1] = "有 " .. tokens .. " 个使者可以派"
         end
     end)
 
-    local wars = {}
     pcall(function()
         local diplomacy = p:GetDiplomacy()
         for _, other in ipairs(PlayerManager.GetAliveMajors()) do
             local i = other:GetID()
             if i ~= pid and diplomacy:HasMet(i) and diplomacy:IsAtWarWith(i) then
-                wars[#wars + 1] = civName(i)
+                f.wars[#f.wars + 1] = civName(i)
             end
         end
     end)
+
+    local unitLine = nil
+    pcall(function()
+        local total, hurt, list = unitSummary(p)
+        f.hurt = hurt
+        unitLine = "单位 " .. total .. " 个"
+        if #list > 0 then unitLine = unitLine .. "：" .. table.concat(list, "、") end
+        if hurt > 0 then unitLine = unitLine .. " · 受伤 " .. hurt .. " 个" end
+    end)
+
+    local out = {}
+    local function add(s) out[#out + 1] = s end
+    local okSum, situation, advice = pcall(summarize, f)
+    if okSum then
+        add(tag("局势：") .. situation)
+        add(tag("建议：") .. advice)
+        add("")
+    end
+    add(yields)
+    add(research .. "    " .. civic)
+    if era ~= nil then add(era.line) end
 
     add("")
     add(head("结束回合前要做"))
@@ -1889,33 +2203,29 @@ local function digest()
     else
         for _, s in ipairs(blockLines) do add("[ICON_Bullet]" .. s) end
     end
+    local notes = {}
+    for _, k in ipairs(NOTE_KINDS) do
+        local list = details[k[1]]
+        if #list > 0 then notes[#notes + 1] = "[ICON_Bullet]" .. k[2] .. "：" .. table.concat(list, "、") end
+    end
+    for _, s in ipairs(extra) do notes[#notes + 1] = "[ICON_Bullet]" .. s end
     if #notes > 0 then
         add("")
         add(head("值得注意"))
-        for i, s in ipairs(notes) do
-            if i <= DIGEST_MAX_NOTES then add(s) end
-        end
-        if #notes > DIGEST_MAX_NOTES then add("……还有 " .. (#notes - DIGEST_MAX_NOTES) .. " 条") end
+        for _, s in ipairs(notes) do add(s) end
     end
     add("")
-    add(head("城市 " .. cityCount .. " 座"))
+    add(head("城市 " .. f.cityCount .. " 座"))
     for _, s in ipairs(cityLines) do add(s) end
-    if cityCount > DIGEST_MAX_CITIES then add("……还有 " .. (cityCount - DIGEST_MAX_CITIES) .. " 座") end
     add("")
     add(head("军情"))
-    if #wars > 0 then add(red("交战中：" .. table.concat(wars, "、"))) end
+    if #f.wars > 0 then add(red("交战中：" .. table.concat(f.wars, "、"))) end
     for _, s in ipairs(threats) do add(s) end
-    if #wars == 0 and #threats == 0 then add("没有交战，城市附近看不到敌军") end
-    pcall(function()
-        local total, hurt, list = unitSummary(p)
-        local line = "单位 " .. total .. " 个"
-        if #list > 0 then line = line .. "：" .. table.concat(list, "、") end
-        if hurt > 0 then line = line .. " · 受伤 " .. hurt .. " 个" end
-        add(line)
-    end)
+    if #f.wars == 0 and #threats == 0 then add("没有交战，城市附近看不到敌军") end
+    if unitLine ~= nil then add(unitLine) end
 
     local title = "局势速览 · 第 " .. turn .. " 回合"
-    if eraName ~= nil then title = title .. " · " .. eraName end
+    if era ~= nil then title = title .. " · " .. era.name end
     return out, title
 end
 
@@ -1956,6 +2266,15 @@ local function askMentor()
     event("analyze_request", { turn = curTurn() })
     wantAll("analyze")
     uiText(Controls.DigestStatus, "已请导师分析第 " .. curTurn() .. " 回合：回答会用语音说出来，也会显示在导师字幕里（导师要在这台电脑上运行）。")
+end
+
+-- The game cannot hear back from the mentor, so the mentor confirms by voice.
+local function askDepth(d)
+    if g_depthAsked == d.level and g_depthAt ~= nil and g_clock - g_depthAt < DEPTH_GAP then return end
+    g_depthAsked = d.level
+    g_depthAt = g_clock
+    event("depth", { level = d.level })
+    uiText(Controls.DigestStatus, "已请导师把思考深度调成“" .. d.label .. "”，导师会用语音确认（导师要在这台电脑上运行）。")
 end
 
 local function panelTick()
@@ -2005,11 +2324,22 @@ local function panelInit()
         Controls.DigestRefresh:RegisterCallback(Mouse.eLClick, function() pcall(refreshPanel) end)
         Controls.DigestAsk:RegisterCallback(Mouse.eLClick, function() pcall(askMentor) end)
     end)
+    for _, d in ipairs(DEPTH_BUTTONS) do
+        pcall(function()
+            Controls[d.id]:RegisterCallback(Mouse.eLClick, function() pcall(askDepth, d) end)
+        end)
+        uiText(Controls[d.id], d.label)
+    end
+    -- The XML names the buttons too; setting the text here as well keeps them
+    -- labelled whatever the style does with its String.
+    uiText(Controls.DigestRefresh, "刷新")
+    uiText(Controls.DigestAsk, "请导师分析本回合")
+    uiText(Controls.DigestStatus, STATUS_DEFAULT)
     pcall(function() ContextPtr:SetInputHandler(onInput, true) end)
     g_panelTick = panelTick
     on("LoadGameViewStateDone", attachLaunchButton)
     on("LocalPlayerTurnBegin", function()
-        uiText(Controls.DigestStatus, "")
+        uiText(Controls.DigestStatus, STATUS_DEFAULT)
         markDirty()
     end)
     for _, name in ipairs({ "CityProductionChanged", "CityProductionCompleted", "CityPopulationChanged",
@@ -2057,6 +2387,7 @@ local function Initialize()
                 refreshDue()
             end
             step()
+            pcall(cursorTick)
             if g_panelTick ~= nil then g_panelTick() end
         end
         g_seenUpdates = g_updates

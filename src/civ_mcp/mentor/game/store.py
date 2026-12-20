@@ -37,6 +37,8 @@ from civ_mcp.mentor.game.turnclock import TurnClock, TurnEvent
 
 log = logging.getLogger(__name__)
 
+CURSOR_MAX_AGE_S = 180.0  # where the mouse rested longer ago than this is not mentioned
+
 
 def _render_cities(lines: list[str]) -> str:
     cities, distances = lq.parse_cities_response(lines)
@@ -112,6 +114,7 @@ class StoreEvent:
 
     # local_turn_begin | local_turn_end | game_turn | war | peace | focus | turn_clock
     # | section | analyze_request (the in-game panel's 请导师分析本回合)
+    # | depth (the in-game panel's thinking-depth buttons)
     kind: str
     data: dict[str, Any] = field(default_factory=dict)
     at: float = field(default_factory=time.time)
@@ -127,6 +130,8 @@ class GameStore:
         self.heartbeat_at: float | None = None
         self.focus: dict[str, Any] = {}
         self.focus_at: float | None = None
+        self.cursor: dict[str, Any] = {}  # the map tile the mouse last rested on
+        self.cursor_at: float | None = None
         self.players: dict[int, dict[str, Any]] = {}
         self.local_player: int | None = local_player
         self.legacy: dict[str, Any] | None = None
@@ -171,6 +176,10 @@ class GameStore:
                     self.clock.state.local_player = player
             return []
         if isinstance(item, FocusUpdate):
+            if item.name == "cursor":  # changes all the time: no event
+                self.cursor = item.data
+                self.cursor_at = item.received_at
+                return []
             self.focus = item.data
             self.focus_at = item.received_at
             return [StoreEvent("focus", dict(item.data))]
@@ -225,6 +234,7 @@ class GameStore:
             "war": "war",
             "peace": "peace",
             "analyze_request": "analyze_request",
+            "depth": "depth",
         }.get(ev.name)
         if kind is None:
             return []
@@ -312,19 +322,74 @@ class GameStore:
             return f"玩家当前选中城市：{f.get('name')}，人口{f.get('pop')}，位置({f.get('x')},{f.get('y')})，正在生产{prod}"
         return "玩家当前选中：" + json.dumps(f, ensure_ascii=False)
 
-    def section_block(self, name: str, *, now: float | None = None) -> str:
+    def knows_cursor(self, max_age_s: float = CURSOR_MAX_AGE_S) -> bool:
+        """Whether the mod said recently which tile the mouse rests on."""
+        return (
+            bool(self.cursor)
+            and self.cursor_at is not None
+            and time.time() - self.cursor_at <= max_age_s
+            and self.observer_alive()
+        )
+
+    def cursor_line(self, max_age_s: float = CURSOR_MAX_AGE_S) -> str:
+        """The tile under the mouse, as the player sees it (fog of war respected by the mod)."""
+        c = self.cursor
+        if not c or self.cursor_at is None:
+            return ""
+        age = time.time() - self.cursor_at
+        if age > max_age_s:
+            return ""
+        when = f"（{age:.0f}秒前停在这里）"
+        where = f"({c.get('x')},{c.get('y')})"
+        if not c.get("seen", True):
+            return f"玩家光标所在地块：{where}，还没探索过{when}"
+        land = str(c.get("terrain") or "")
+        if c.get("hills"):
+            land += "丘陵"
+        parts = [p for p in (land, str(c.get("feature") or "")) if p]
+        if c.get("river"):
+            parts.append("河边")
+        if c.get("coast"):
+            parts.append("沿海")
+        labelled = (
+            ("resource", "资源"),
+            ("improvement", "改良"),
+            ("district", "区域"),
+            ("wonder", "奇观"),
+            ("owner", "属于"),
+            ("city", "所属城市"),
+            ("yields", "产出"),
+        )
+        for key, label in labelled:
+            value = c.get(key)
+            if value not in (None, "", 0):
+                parts.append(f"{label} {value}")
+        if c.get("pillaged"):
+            parts.append("已被掠夺")
+        units = c.get("units")
+        if isinstance(units, list) and units:
+            parts.append("单位：" + "、".join(str(u) for u in units))
+        if c.get("visible") is False:
+            parts.append("目前不在视野内（是最后看到的样子）")
+        return f"玩家光标所在地块：{where} " + "，".join(parts) + when
+
+    def section_block(
+        self, name: str, *, now: float | None = None, with_age: bool = True
+    ) -> str:
+        """One section with its heading; without its age the heading stays the same."""
         sec = self.sections.get(name)
         if sec is None:
             return ""
         now = now or time.time()
         age = now - sec.updated_at
-        notes = [f"{age:.0f}秒前"]
+        notes = [f"{age:.0f}秒前"] if with_age else []
         if sec.turn is not None and self.turn is not None and sec.turn < self.turn:
             notes.append(f"第{sec.turn}回合的数据")
         if not sec.complete:
             notes.append("日志有缺行，可能不完整")
         title = SECTION_TITLES.get(name, name)
-        return f"【{title}】（{'，'.join(notes)}）\n{sec.text.strip()}"
+        head = f"【{title}】" + (f"（{'，'.join(notes)}）" if notes else "")
+        return f"{head}\n{sec.text.strip()}"
 
 
 class LogFeeds:

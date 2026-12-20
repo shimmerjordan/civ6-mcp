@@ -9,6 +9,7 @@ events. The agy terminal streams separately (see :mod:`civ_mcp.mentor.advisor.te
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import logging
@@ -75,6 +76,7 @@ FIELDS: dict[str, type] = {
     "hud.font_size": int,
     "hud.opacity": float,
     "hud.bottom_margin": int,
+    "hud.read_chars_per_s": float,
     "panel.auto_start": bool,
 }
 
@@ -885,6 +887,8 @@ class Controller:
             self.transcript.append(ev)
             if kind == "error":
                 self._log("error", str(ev.get("text", "")), "engine")
+        elif kind == "depth":  # changed by voice, in game or from this panel
+            self._remember_depth(str(ev.get("level") or ""))
         elif kind in ("mic_test", "mic_level"):  # the engine's microphone test
             self.hub.publish(kind, **{k: v for k, v in ev.items() if k != "type"})
             return
@@ -1905,6 +1909,7 @@ class Controller:
             },
             "settings": settings_view(self.cfg),
             "panel": dataclasses.asdict(self.cfg.panel),
+            "depth": self.cfg.coach.depth,
             "models": models_view(self.cfg),
             "advisor": self.advisor_state(),
             "tools": self.tools_state(),
@@ -1957,6 +1962,7 @@ class Controller:
             "interrupt": lambda b: self.engine_command({"cmd": "interrupt"}),
             "briefing": lambda b: self.engine_command({"cmd": "briefing"}),
             "clear_history": lambda b: self._clear_history(),
+            "set_depth": lambda b: self.set_depth(str(b.get("level", ""))),
             "save_settings": lambda b: self.save_settings(dict(b.get("values") or {})),
             "reset_settings": lambda b: self.reset_settings(),
             "set_secret": lambda b: self.set_secret(
@@ -2103,10 +2109,43 @@ class Controller:
         return {"logged": True}
 
     def _clear_history(self) -> dict[str, Any]:
+        """Forget the conversation: the panel's list and the mentor's memory."""
+        from civ_mcp.mentor.brain.mentor import MEMORY_FILE
+
         self.transcript.clear()
         if self.engine is not None and self.engine.alive:
             self.engine.send({"cmd": "clear_history"})
+        else:  # the memory kept for the next start
+            with contextlib.suppress(OSError):
+                (self.cfg.data_dir / MEMORY_FILE).unlink(missing_ok=True)
         return {"cleared": True}
+
+    def _remember_depth(self, level: str) -> None:
+        """Keep the thinking depth in the config file; the running mentor already has it."""
+        from civ_mcp.mentor.config import DEPTH_LEVELS
+
+        if level not in DEPTH_LEVELS or level == self.cfg.coach.depth:
+            return
+        try:
+            self._save(
+                merge_settings(self.cfg, {"coach": {"depth": level}}),
+                engine_affected=False,
+            )
+        except (OSError, ValueError) as exc:
+            self._log("warning", f"保存思考深度失败：{exc}")
+
+    def set_depth(self, level: str) -> dict[str, Any]:
+        """The home page's 思考深度 buttons: takes effect at once, no restart."""
+        from civ_mcp.mentor.config import DEPTH_LEVELS
+
+        if level not in DEPTH_LEVELS:
+            raise ValueError(f"未知的思考深度：{level}")
+        self._remember_depth(level)
+        sent = False
+        if self.engine is not None and self.engine.alive:
+            self.engine.send({"cmd": "set_depth", "level": level})
+            sent = True
+        return {"depth": level, "sent": sent}
 
     def _conv_meta(self, b: dict[str, Any]) -> dict[str, Any]:
         from civ_mcp.mentor.advisor import agy

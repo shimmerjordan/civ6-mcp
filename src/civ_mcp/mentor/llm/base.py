@@ -45,14 +45,22 @@ class ChatRequest:
     temperature: float | None = None
     cache_key: str | None = None
     timeout_s: float = 30.0
+    # The player's thinking depth: when set, every model in the chain thinks
+    # this hard ("none" = not at all), whatever effort its own row gives.
+    effort_override: str | None = None
     # Progress for whoever shows the answer being prepared. The router calls
     # on_attempt(backend name, the backend that just failed or "", its error)
     # before it asks each model; backends pass the model's reasoning, when it
-    # streams any, to on_reasoning. Neither is sent anywhere.
+    # streams any, to on_reasoning, and short notes on what holds them up
+    # (a command-line process still starting) to on_status. None of it is
+    # sent anywhere.
     on_attempt: Callable[[str, str, str], None] | None = field(
         default=None, repr=False, compare=False
     )
     on_reasoning: Callable[[str], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    on_status: Callable[[str], None] | None = field(
         default=None, repr=False, compare=False
     )
 
@@ -157,20 +165,32 @@ class ChatBackend(Protocol):
 
 
 def flatten_for_cli(req: ChatRequest, *, include_system: bool = False) -> str:
-    """Render a request as one prompt for backends that take a single message."""
+    """Render a request as one prompt for backends that take a single message.
+
+    The messages keep their order (slow-changing game data, the earlier
+    conversation, the live game data, the question), so the start of the
+    prompt stays the same from one question to the next.
+    """
     parts: list[str] = []
     if include_system and req.system:
         parts.append("【回答规则】\n" + req.system.strip())
-    context = [m for m in req.messages if m.role == "developer"]
-    dialogue = [m for m in req.messages if m.role != "developer"]
-    for m in context:
-        parts.append(m.text.strip())
-    if len(dialogue) > 1:
-        lines = ["【之前的对话】"]
-        for m in dialogue[:-1]:
+    messages = list(req.messages)
+    last = messages.pop() if messages and messages[-1].role != "developer" else None
+    dialogue: list[str] = []
+
+    def flush() -> None:
+        if dialogue:
+            parts.append("\n".join(["【之前的对话】", *dialogue]))
+            dialogue.clear()
+
+    for m in messages:
+        if m.role == "developer":
+            flush()
+            parts.append(m.text.strip())
+        else:
             speaker = "玩家" if m.role == "user" else "导师"
-            lines.append(f"{speaker}：{m.text.strip()}")
-        parts.append("\n".join(lines))
-    if dialogue:
-        parts.append(dialogue[-1].text.strip())
+            dialogue.append(f"{speaker}：{m.text.strip()}")
+    flush()
+    if last is not None:
+        parts.append(last.text.strip())
     return "\n\n".join(p for p in parts if p)

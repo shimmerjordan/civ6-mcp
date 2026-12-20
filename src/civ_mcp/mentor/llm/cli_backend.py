@@ -72,6 +72,7 @@ class CliEvent:
 class QoderProtocol:
     """Qoder CLI (global ``qodercli`` and China ``qodercn``) stream-json protocol."""
 
+    display = "Qoder"
     include_system_in_prompt = (
         True  # role rules go in the message; see the module docstring
     )
@@ -90,7 +91,12 @@ class QoderProtocol:
         self.extra_args = list(extra_args or [])
         self._init_id = f"req_1_{uuid.uuid4().hex[:8]}"
 
-    def argv(self) -> list[str]:
+    def argv(self, effort: str | None = None) -> list[str]:
+        """The command line; ``effort`` (the player's thinking depth) replaces the configured one."""
+        thinking, reasoning = self.thinking, self.reasoning_effort
+        if effort is not None:
+            thinking = "disabled" if effort == "none" else ""
+            reasoning = "" if effort in ("", "none") else effort
         args = [
             "-p",
             "--output-format",
@@ -107,10 +113,10 @@ class QoderProtocol:
         ]
         if self.model:
             args += ["--model", self.model]
-        if self.reasoning_effort:
-            args += ["--reasoning-effort", self.reasoning_effort]
-        if self.thinking:
-            args += ["--thinking", self.thinking]
+        if reasoning:
+            args += ["--reasoning-effort", reasoning]
+        if thinking:
+            args += ["--thinking", thinking]
         return args + self.extra_args
 
     def handshake(self) -> list[dict[str, Any]]:
@@ -220,6 +226,7 @@ class QoderProtocol:
 class AgyProtocol:
     """Antigravity CLI headless stream-json protocol (to be verified on a real install)."""
 
+    display = "agy"
     include_system_in_prompt = True
 
     def __init__(
@@ -229,12 +236,13 @@ class AgyProtocol:
         self.effort = effort
         self.extra_args = list(extra_args or [])
 
-    def argv(self) -> list[str]:
+    def argv(self, effort: str | None = None) -> list[str]:
+        effort = self.effort if effort is None else effort
         args = ["--output-format", "stream-json", "--input-format", "stream-json"]
         if self.model:
             args += ["--model", self.model]
-        if self.effort:
-            args += ["--effort", self.effort]
+        if effort:
+            args += ["--effort", effort]
         return args + self.extra_args
 
     def handshake(self) -> list[dict[str, Any]]:
@@ -347,6 +355,9 @@ class CliSession:
         self.cwd = cwd
         self.proc: asyncio.subprocess.Process | None = None
         self.started_at: float = 0.0
+        self.effort: str | None = (
+            None  # the effort it was started with; None = the configured one
+        )
         self._stderr_tail: deque[str] = deque(maxlen=20)
         self._stderr_task: asyncio.Task | None = None
 
@@ -523,6 +534,9 @@ SPARE_CHECK_S = 30.0
 SPARE_FIRST_LINE_S = (
     20.0  # a ready spare prints its first line within ~1 s of a question
 )
+COLD_START_S = (
+    15.0  # qoderclicn takes ~14.6 s from launch to its first answer (measured)
+)
 
 
 class StreamJsonCliBackend:
@@ -556,10 +570,19 @@ class StreamJsonCliBackend:
             False  # set by prewarm(): the mentor is running, keep a spare ready
         )
         self._closing = False
-        self._spare: CliSession | None = None
+        # Warm processes by command line: the effort is part of it, so a process
+        # only answers questions asked with the effort it was started with.
+        self._spares: dict[tuple[str, ...], CliSession] = {}
+        # Which effort each role asks with (None = the configured one). Roles that
+        # share this backend but ask with different efforts get a spare each.
+        self._wanted: dict[str, str | None] = {}
         self._keeper: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
+
+    @property
+    def display(self) -> str:
+        return getattr(self.protocol, "display", "") or self.provider
 
     def executable(self) -> str:
         exe = resolve_cli(self.cli)
@@ -567,14 +590,44 @@ class StreamJsonCliBackend:
             raise BackendError(f"{self.provider}: command {self.cli!r} not found")
         return exe
 
-    async def _start_session(self) -> CliSession:
+    def _argv(self, effort: str | None) -> list[str]:
+        """The command line for one effort; None = the configured one."""
+        return self.protocol.argv() if effort is None else self.protocol.argv(effort)
+
+    def _key(self, effort: str | None) -> tuple[str, ...]:
+        return tuple(self._argv(effort))
+
+    def spare_for(self, effort: str | None = None) -> CliSession | None:
+        """The warm process waiting for a question asked with ``effort``, if any."""
+        return self._spares.get(self._key(effort))
+
+    def _wanted_keys(self) -> dict[tuple[str, ...], str | None]:
+        """The command lines to keep a spare for, each with an effort that gives it."""
+        out: dict[tuple[str, ...], str | None] = {}
+        for effort in list(self._wanted.values()) or [None]:
+            out.setdefault(self._key(effort), effort)
+        return out
+
+    def prefer_effort(self, effort: str | None, role: str = "") -> None:
+        """The effort ``role`` asks with from now on (the player's thinking depth).
+
+        The spare for the old effort is closed and one for the new effort
+        started, unless another role sharing this backend still asks with it.
+        """
+        if role in self._wanted and self._wanted[role] == effort:
+            return
+        self._wanted[role] = effort
+        self._schedule_refill()
+
+    async def _start_session(self, effort: str | None = None) -> CliSession:
         session = CliSession(
             self.executable(),
-            self.protocol.argv(),
+            self._argv(effort),
             self.protocol,
             env=self.env,
             cwd=self.workdir,
         )
+        session.effort = effort
         try:
             await session.start()
         except BaseException:
@@ -582,26 +635,35 @@ class StreamJsonCliBackend:
             raise
         return session
 
-    async def _take_session(self) -> tuple[CliSession, bool]:
-        """A process for one request, and whether it is the warm spare."""
-        spare, self._spare = self._spare, None
+    async def _take_session(
+        self, effort: str | None = None
+    ) -> tuple[CliSession, CliSession | None]:
+        """A process for one request, and the warm spare it is (None: just started)."""
+        spare = self._spares.pop(self._key(effort), None)
         if spare is not None:
             if spare.alive:
-                return spare, True
+                return spare, spare
             await spare.close()
-        return await self._start_session(), False
+        return await self._start_session(effort), None
 
     def _wants_spare(self) -> bool:
         return self.keep_warm and self._warm and not self._closing
 
     async def _refill(self) -> None:
+        """Start the missing spares and close those no role asks for any more."""
         async with self._lock:
-            if not self._wants_spare() or self._spare is not None:
+            if not self._wants_spare():
                 return
-            try:
-                self._spare = await self._start_session()
-            except Exception as exc:
-                log.info("%s: could not start a spare process: %s", self.name, exc)
+            wanted = self._wanted_keys()
+            for key in [k for k in self._spares if k not in wanted]:
+                await self._spares.pop(key).close()
+            for key, effort in wanted.items():
+                if key in self._spares or not self._wants_spare():
+                    continue
+                try:
+                    self._spares[key] = await self._start_session(effort)
+                except Exception as exc:
+                    log.info("%s: could not start a spare process: %s", self.name, exc)
 
     def _schedule_refill(self) -> None:
         if self._wants_spare():
@@ -610,28 +672,42 @@ class StreamJsonCliBackend:
             task.add_done_callback(self._tasks.discard)
 
     async def _keep(self) -> None:
-        """Keep one spare process ready and replace it before it gets old."""
+        """Keep the spare processes ready and replace each before it gets old."""
         while not self._closing:
-            old = self._spare
-            if old is not None and not old.alive:
-                self._spare = None
-                await old.close()
-            elif old is not None and old.age() > self.spare_max_age_s:
-                fresh = None
-                try:
-                    fresh = await self._start_session()
-                except Exception as exc:
-                    log.info(
-                        "%s: could not refresh the spare process: %s", self.name, exc
-                    )
-                if fresh is not None:
-                    if self._spare is old and not self._closing:
-                        self._spare = fresh  # the old one stayed usable until now
-                        await old.close()
-                    else:  # a question took the old one meanwhile, or we are shutting down
-                        await fresh.close()
+            for key, old in list(self._spares.items()):
+                if not old.alive:
+                    if self._spares.get(key) is old:
+                        del self._spares[key]
+                    await old.close()
+                elif old.age() > self.spare_max_age_s:
+                    fresh = None
+                    try:
+                        fresh = await self._start_session(old.effort)
+                    except Exception as exc:
+                        log.info(
+                            "%s: could not refresh the spare process: %s",
+                            self.name,
+                            exc,
+                        )
+                    if fresh is not None:
+                        if self._spares.get(key) is old and not self._closing:
+                            self._spares[key] = (
+                                fresh  # the old one stayed usable until now
+                            )
+                            await old.close()
+                        else:  # a question took the old one meanwhile, or we are shutting down
+                            await fresh.close()
             await self._refill()
             await asyncio.sleep(self.spare_check_s)
+
+    def _starting_note(self, spare: CliSession | None) -> str:
+        """What the player waits for before the model even sees the question."""
+        if spare is None:
+            return f"正在启动 {self.display}（通常约 {COLD_START_S:.0f} 秒）"
+        age = spare.age()
+        if age < COLD_START_S:
+            return f"{self.display} 还在启动（已 {age:.0f} 秒，通常约 {COLD_START_S:.0f} 秒）"
+        return ""
 
     async def stream(self, req: ChatRequest) -> AsyncIterator[str]:
         prompt = flatten_for_cli(
@@ -642,11 +718,15 @@ class StreamJsonCliBackend:
             if isinstance(self.protocol, QoderProtocol)
             else []
         )
-        session, was_spare = await self._take_session()
+        effort = req.effort_override
+        session, spare = await self._take_session(effort)
         self._schedule_refill()
+        note = self._starting_note(spare)
+        if note:
+            notify(req.on_status, note)
         produced = False
         try:
-            if was_spare:
+            if spare is not None:
                 try:
                     async for text in session.ask(
                         prompt,
@@ -667,7 +747,8 @@ class StreamJsonCliBackend:
                         exc,
                     )
                 await session.close()
-                session = await self._start_session()
+                notify(req.on_status, self._starting_note(None))
+                session = await self._start_session(effort)
             async for text in session.ask(
                 prompt, images, req.timeout_s, on_thinking=req.on_reasoning
             ):
@@ -693,6 +774,6 @@ class StreamJsonCliBackend:
         for task in tasks:
             with contextlib.suppress(BaseException):
                 await task
-        spare, self._spare = self._spare, None
-        if spare is not None:
+        spares, self._spares = list(self._spares.values()), {}
+        for spare in spares:
             await spare.close()

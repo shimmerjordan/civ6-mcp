@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from civ_mcp.mentor.brain.mentor import Mentor, MentorParts
+from civ_mcp.mentor.brain.mentor import MEMORY_FILE, TIMINGS_FILE, Mentor, MentorParts
 from civ_mcp.mentor.config import MentorConfig, get_secret
 from civ_mcp.mentor.game.briefing import BriefingBuilder
 from civ_mcp.mentor.game.store import GameStore, LogFeeds
@@ -304,6 +304,7 @@ def build_mentor(
             width_ratio=cfg.hud.width_ratio,
             bottom_margin=cfg.hud.bottom_margin,
             opacity=cfg.hud.opacity,
+            read_chars_per_s=cfg.hud.read_chars_per_s,
         )
         if not overlay.start():
             parts.notes.append(f"字幕窗口不可用：{overlay.error}")
@@ -321,6 +322,8 @@ def build_mentor(
         window_fn=capture.detect_window,
         console=console,
         on_event=on_event,
+        memory_path=cfg.data_dir / MEMORY_FILE,
+        timings_path=cfg.data_dir / TIMINGS_FILE,
     )
 
 

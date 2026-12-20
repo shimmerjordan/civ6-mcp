@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Context Name="Civ6McpObserverV2">
-  <Grid ID="DigestPanel" Anchor="L,T" Offset="8,100" Size="460,600" Texture="Tracker_OptionsBacking" SliceCorner="55,61" SliceSize="1,1" SliceTextureSize="121,119" ConsumeAllMouse="1" Hidden="1">
+  <Grid ID="DigestPanel" Anchor="L,T" Offset="8,100" Size="540,640" Texture="Tracker_OptionsBacking" SliceCorner="55,61" SliceSize="1,1" SliceTextureSize="121,119" ConsumeAllMouse="1" Hidden="1">
     <Label ID="DigestTitle" Anchor="L,T" Offset="28,18" Style="FontFlair16" FontStyle="Glow" Color0="106,93,69,255" Color1="0,0,0,150" Color2="146,133,109,255" String="局势速览"/>
     <Button ID="DigestClose" Anchor="R,T" Offset="12,10" Style="CloseButtonSmall" ToolTip="关闭（Esc）"/>
-    <ScrollPanel ID="DigestScroll" Anchor="L,T" Offset="28,48" Size="396,456" Vertical="1">
-      <Label ID="DigestBody" Anchor="L,T" WrapWidth="384" Style="FontNormal14" FontStyle="Shadow" Color0="208,212,217,255" Color1="0,0,0,150" String=""/>
+    <ScrollPanel ID="DigestScroll" Anchor="L,T" Offset="28,48" Size="476,442" Vertical="1">
+      <Label ID="DigestBody" Anchor="L,T" WrapWidth="464" Style="FontNormal14" FontStyle="Shadow" Color0="208,212,217,255" Color1="0,0,0,150" String=""/>
       <ScrollBar Anchor="R,C" AnchorSide="O,I" Offset="6,0" Style="ScrollVerticalBar" Color="21,18,12,255">
         <Thumb Color="106,93,69,255"/>
       </ScrollBar>
     </ScrollPanel>
-    <GridButton ID="DigestRefresh" Anchor="L,B" Offset="28,52" Size="110,26" Style="ButtonControl" String="刷新" ToolTip="重新读一遍本回合的数据"/>
-    <GridButton ID="DigestAsk" Anchor="R,B" Offset="36,52" Size="276,26" Style="ButtonControl" String="请导师分析本回合" ToolTip="让这台电脑上运行的文明6语音导师分析这回合：回答用语音说出来，也显示在导师字幕里"/>
-    <Label ID="DigestStatus" Anchor="L,B" Offset="28,22" WrapWidth="396" Style="FontNormal12" FontStyle="Shadow" Color0="170,170,170,255" Color1="0,0,0,150" String="只显示你自己看得到的信息。"/>
+    <Label ID="DepthLabel" Anchor="L,B" Offset="28,114" Style="FontNormal14" FontStyle="Shadow" Color0="208,212,217,255" Color1="0,0,0,150" String="导师思考深度："/>
+    <GridButton ID="DepthFast" Anchor="L,B" Offset="140,108" Size="64,28" Style="ButtonLightweightSmall" String="快" ToolTip="深度问题也不再长时间思考，几秒内回答"/>
+    <GridButton ID="DepthNormal" Anchor="L,B" Offset="210,108" Size="64,28" Style="ButtonLightweightSmall" String="中" ToolTip="深度问题稍微想一下再回答（默认）"/>
+    <GridButton ID="DepthDeep" Anchor="L,B" Offset="280,108" Size="64,28" Style="ButtonLightweightSmall" String="深" ToolTip="深度问题会想得很久，适合回合间隙"/>
+    <Label ID="DepthHint" Anchor="L,B" Offset="356,114" Style="FontNormal12" FontStyle="Shadow" Color0="170,170,170,255" Color1="0,0,0,150" String="也能说“深度调快”"/>
+    <GridButton ID="DigestRefresh" Anchor="L,B" Offset="28,56" Size="130,41" Style="ButtonLightWeight" String="刷新" ToolTip="重新读一遍本回合的数据"/>
+    <GridButton ID="DigestAsk" Anchor="R,B" Offset="36,56" Size="300,41" Style="MainButton" String="请导师分析本回合" ToolTip="让这台电脑上运行的文明6语音导师分析这回合：回答用语音说出来，也显示在导师字幕里"/>
+    <Label ID="DigestStatus" Anchor="L,B" Offset="28,16" WrapWidth="476" Style="FontNormal12" FontStyle="Shadow" Color0="170,170,170,255" Color1="0,0,0,150" String="只显示你自己看得到的信息。"/>
   </Grid>
   <Instance Name="LaunchBarItem">
     <Button ID="LaunchItemButton" Anchor="L,C" Size="49,49" Texture="LaunchBar_Hook_GovernmentButton" Style="ButtonNormalText" StateOffsetIncrement="0,49" ToolTip="局势速览：这回合要处理的事一眼看完（文明6语音导师）">

@@ -16,6 +16,7 @@ import queue
 import sys
 import threading
 import time
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +37,31 @@ _COLOURS = {
     "error": "#FF7A7A",
     "idle": "#BBBBBB",
 }
-_HIDE_AFTER_S = {"answer": 12.0, "error": 6.0, "idle": 3.0}
+_HIDE_AFTER_S = {"error": 6.0, "idle": 3.0}  # "answer": reading_seconds()
+READ_MIN_S = 6.0
+READ_MAX_S = 90.0
+AFTER_SPEECH_S = 6.0  # an answer stays at least this long after the voice stops
+
+
+def reading_seconds(text: str, chars_per_s: float = 5.0) -> float:
+    """How long a caption stays up: long enough to read it while playing."""
+    n = sum(1 for ch in text if not ch.isspace())
+    return max(READ_MIN_S, min(READ_MAX_S, 3.0 + n / max(1.0, chars_per_s)))
+
+
+def hide_at(
+    state: str,
+    text: str,
+    now: float,
+    *,
+    chars_per_s: float = 5.0,
+    speaking: bool = False,
+) -> float:
+    """When a caption shown at ``now`` goes away; 0 = not by itself."""
+    if state == "answer":
+        return 0.0 if speaking else now + reading_seconds(text, chars_per_s)
+    delay = _HIDE_AFTER_S.get(state)
+    return now + delay if delay else 0.0
 
 
 def _raise_topmost(hwnd: int) -> None:
@@ -82,11 +107,13 @@ class Overlay:
         width_ratio: float = 0.62,
         bottom_margin: int = 150,
         opacity: float = 0.92,
+        read_chars_per_s: float = 5.0,
     ):
         self.font_size = font_size
         self.width_ratio = width_ratio
         self.bottom_margin = bottom_margin
         self.opacity = opacity
+        self.read_chars_per_s = read_chars_per_s
         self._queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -110,6 +137,10 @@ class Overlay:
 
     def suspend(self, hidden: bool) -> None:
         self._queue.put(("suspend", hidden))
+
+    def speaking(self, on: bool) -> None:
+        """The answer is being spoken: keep its caption up until the voice stops."""
+        self._queue.put(("speaking", on))
 
     def close(self) -> None:
         self._queue.put(("close", None))
@@ -163,7 +194,14 @@ class Overlay:
         hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
         _make_click_through(hwnd)
 
-        state = {"suspended": False, "hide_at": 0.0, "visible": False}
+        state: dict[str, Any] = {
+            "suspended": False,
+            "hide_at": 0.0,
+            "visible": False,
+            "speaking": False,
+            "shown": ("", ""),  # the state and text on screen
+            "read_until": 0.0,  # when the answer on screen has been read
+        }
 
         def place() -> None:
             root.update_idletasks()
@@ -195,9 +233,22 @@ class Overlay:
                         state["suspended"] = bool(payload)
                         if state["suspended"]:
                             set_visible(False)
+                    elif kind == "speaking":
+                        state["speaking"] = bool(payload)
+                        st, text = state["shown"]
+                        if st == "answer":
+                            now = time.monotonic()
+                            # Spoken to the end: what is left is reading time, and a
+                            # moment to finish the last line.
+                            state["hide_at"] = (
+                                0.0
+                                if state["speaking"]
+                                else max(state["read_until"], now + AFTER_SPEECH_S)
+                            )
                     elif kind == "show":
                         st, text = payload  # type: ignore[misc]
                         if not text:
+                            state["shown"] = ("", "")
                             set_visible(False)
                             continue
                         label.configure(
@@ -205,8 +256,18 @@ class Overlay:
                         )
                         place()
                         set_visible(True)
-                        delay = _HIDE_AFTER_S.get(st)
-                        state["hide_at"] = time.monotonic() + delay if delay else 0.0
+                        now = time.monotonic()
+                        state["shown"] = (st, str(text))
+                        state["read_until"] = now + reading_seconds(
+                            str(text)[-600:], self.read_chars_per_s
+                        )
+                        state["hide_at"] = hide_at(
+                            st,
+                            str(text)[-600:],
+                            now,
+                            chars_per_s=self.read_chars_per_s,
+                            speaking=state["speaking"],
+                        )
             except queue.Empty:
                 pass
             if state["hide_at"] and time.monotonic() >= state["hide_at"]:

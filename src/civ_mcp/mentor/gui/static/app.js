@@ -110,7 +110,9 @@
   };
   const WINDOW = { none: "未运行", windowed: "窗口", borderless: "无边框全屏", exclusive: "独占全屏", unknown: "—" };
   const ROLE_TEXT = { fast: "快速回答", strategist: "深度分析", briefing: "回合提醒" };
-  const SAY_TEXT = { briefing: "回合提醒", alert: "提醒", remark: "导师" };
+  const SAY_TEXT = { briefing: "回合提醒", alert: "提醒", remark: "导师", depth: "思考深度" };
+  const DEPTH_TEXT = { fast: "快", normal: "中", deep: "深", custom: "按模型页" };
+  const DEPTH_FROM = { voice: "语音", game: "游戏内面板", text: "打字", panel: "面板" };
   const STATUS_ICON = { ok: "✔", warn: "!", fail: "✘", info: "i" };
   const LEVEL_RANK = { debug: 0, info: 1, warning: 2, error: 3, critical: 4 };
   const LEVEL_TEXT = { debug: "调试", info: "信息", warning: "警告", error: "错误", critical: "严重" };
@@ -177,6 +179,7 @@
     renderSetup();
     renderTiles();
     renderReady();
+    renderDepth();
     if (!transcriptShown) {
       renderTranscript();
       transcriptShown = true;
@@ -467,25 +470,43 @@
     if (!liveBubble) return;
     liveBubble.classList.remove("pending");
     if (meta) liveBubble.querySelector(".meta").textContent = meta;
-    const gist = liveBubble.querySelector(".trail-gist");
-    if (gist) gist.textContent = "";
+    for (const cls of [".trail-gist", ".trail-note", ".trail-hint"]) {
+      const line = liveBubble.querySelector(cls);
+      if (line) line.textContent = "";
+    }
     liveBubble = null;
   }
 
   // The steps of an answer (recognition, game data, screenshot, model) as small
-  // chips above its text, and the model's latest thought while it thinks.
-  function setTrail(b, steps, gist) {
+  // chips above its text: the running one counts its seconds. Under them what
+  // holds the model up (a process still starting), the model's latest thought,
+  // and after a while the hint that the talk key interrupts.
+  function setTrail(b, steps, gist = "", note = "", hint = "") {
     if (!b || !steps) return;
     const stick = chatAtBottom();
     let trail = b.querySelector(".trail");
     if (!trail) {
       trail = el("span", { class: "trail" });
-      b.insertBefore(trail, b.querySelector(".text"));
-      b.insertBefore(el("span", { class: "trail-gist" }), b.querySelector(".text"));
+      const text = b.querySelector(".text");
+      b.insertBefore(trail, text);
+      b.insertBefore(el("span", { class: "trail-note" }), text);
+      b.insertBefore(el("span", { class: "trail-gist" }), text);
+      b.insertBefore(el("span", { class: "trail-hint" }), text);
     }
     trail.replaceChildren(...steps.map((s) => el("span", { class: "trail-step " + (s.state || ""), title: s.detail || null }, s.text + (s.state === "run" ? "…" : ""))));
+    b.querySelector(".trail-note").textContent = note || "";
     b.querySelector(".trail-gist").textContent = gist ? "“" + gist + "”" : "";
+    b.querySelector(".trail-hint").textContent = hint || "";
     if (stick) $("#chat").scrollTop = $("#chat").scrollHeight;
+  }
+
+  function answerMeta(ev) {
+    const parts = [ev.backend, ev.seconds != null ? ev.seconds + " 秒" : ""];
+    if (ev.depth) parts.push("思考深度 " + (DEPTH_TEXT[ev.depth] || ev.depth));
+    if (ev.data_source) parts.push("数据：" + ev.data_source);
+    const u = ev.usage;
+    if (u && u.input) parts.push(`缓存命中 ${u.cached || 0}/${u.input} 输入词元`);
+    return parts.filter(Boolean).join(" · ");
   }
 
   function chatEvent(ev) {
@@ -494,10 +515,10 @@
         finishLive();
         bubble("you", "", ev.text, { voice: "语音", game: "游戏内面板" }[ev.source] || "打字");
         liveBubble = bubble("mentor pending", ROLE_TEXT[ev.role] || "导师", "");
-        setTrail(liveBubble, ev.steps, "");
+        setTrail(liveBubble, ev.steps);
         break;
       case "step":
-        setTrail(liveBubble, ev.steps, ev.gist);
+        setTrail(liveBubble, ev.steps, ev.gist, ev.note, ev.hint);
         break;
       case "answer_partial":
         if (!liveBubble) liveBubble = bubble("mentor pending", "导师", "");
@@ -506,12 +527,12 @@
       case "answer_done":
         if (!liveBubble) liveBubble = bubble("mentor", ROLE_TEXT[ev.role] || "导师", "");
         setBubbleText(liveBubble, ev.text || "");
-        setTrail(liveBubble, ev.steps, "");
-        finishLive([ev.backend, ev.seconds != null ? ev.seconds + " 秒" : ""].filter(Boolean).join(" · "));
+        setTrail(liveBubble, ev.steps);
+        finishLive(answerMeta(ev));
         break;
       case "answer_cancelled":
         if (liveBubble && !liveBubble.querySelector(".text").textContent) setBubbleText(liveBubble, "（已打断）");
-        finishLive("已打断");
+        finishLive(ev.remembered ? "已打断 · 这个问题导师记着，可以接着补充" : "已打断");
         break;
       case "say":
         bubble("say", SAY_TEXT[ev.kind] || "导师", ev.text || "");
@@ -549,6 +570,23 @@
   });
   $("#btn-briefing").addEventListener("click", () => run("briefing"));
   $("#btn-interrupt").addEventListener("click", () => run("interrupt"));
+
+  // Thinking depth of deep analysis: takes effect at once, no restart. Also
+  // changed by voice ("思考深度调到快") and in the game's 局势速览 panel.
+  function renderDepth() {
+    const level = (S && S.depth) || "normal";
+    for (const b of $$("#depth-seg button")) b.classList.toggle("on", b.dataset.depth === level);
+  }
+  for (const b of $$("#depth-seg button")) {
+    b.addEventListener("click", async () => {
+      const level = b.dataset.depth;
+      const result = await run("set_depth", { level });
+      if (!result) return;
+      S.depth = level;
+      renderDepth();
+      toast("思考深度：" + DEPTH_TEXT[level] + (result.sent ? "（已生效）" : "（导师启动后生效）"), "ok");
+    });
+  }
   $("#btn-clear").addEventListener("click", async () => {
     if (await run("clear_history")) {
       transcriptShown = false;
@@ -2347,6 +2385,11 @@
         break;
       case "briefing_text":
         $("#briefing-text").textContent = ev.text || "";
+        break;
+      case "depth":
+        if (S) S.depth = ev.level;
+        renderDepth();
+        if (ev.source && ev.source !== "panel") toast(`思考深度改成了${DEPTH_TEXT[ev.level] || ev.level}（${DEPTH_FROM[ev.source] || ev.source}）`, "ok");
         break;
       case "hud_suspended":
         hudHidden = !!ev.hidden;

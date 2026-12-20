@@ -3,8 +3,14 @@
 Everything runs on one asyncio loop. The hotkey poller and the audio
 callbacks live on their own threads and hand over through
 ``loop.call_soon_threadsafe``; file reads and screenshots go to worker
-threads. Pressing the talk key while the mentor speaks stops the speech and
-cancels the answer in flight (barge-in).
+threads. Pressing the talk key while the mentor thinks or speaks stops it
+and cancels the answer in flight (barge-in); the interrupted question stays
+in the conversation memory, so the next question can build on it.
+
+The messages to the model keep what changes least first (the slow game
+sections, the conversation) and what changes all the time last (the live
+game data, the question), so providers can reuse their work on the start of
+the prompt (prompt caching).
 """
 
 from __future__ import annotations
@@ -13,29 +19,39 @@ import asyncio
 import contextlib
 import logging
 import sys
-from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from civ_mcp.mentor import trace as tr
 from civ_mcp.mentor.audio.mic import SAMPLE_RATE as MIC_RATE
 from civ_mcp.mentor.audio.mic import db, duration_ms, mic_test_verdict
+from civ_mcp.mentor.brain.memory import ConversationMemory
 from civ_mcp.mentor.brain.prompts import (
+    DEPTHS,
+    depth_of,
     is_nothing,
+    parse_depth_command,
     system_prompt,
     wants_screenshot,
     wants_strategist,
 )
-from civ_mcp.mentor.brain.steps import StepTrail
+from civ_mcp.mentor.brain.steps import StepTrail, TypicalTimes
 from civ_mcp.mentor.config import MentorConfig
-from civ_mcp.mentor.game.briefing import BriefingBuilder
+from civ_mcp.mentor.game.briefing import BriefingBuilder, GameContext
 from civ_mcp.mentor.game.store import GameStore, LogFeeds, StoreEvent
 from civ_mcp.mentor.llm.base import ChatMessage, ImageInput
 from civ_mcp.mentor.tts.chunker import SentenceChunker, clean_for_speech
 
 log = logging.getLogger(__name__)
 
+MEMORY_FILE = (
+    "memory.json"  # in the data folder: the conversation, kept across restarts
+)
+TIMINGS_FILE = "timings.json"  # how long each model usually takes
+ACK_PHRASE = "好，我仔细想想。"  # said while deep analysis thinks (not at depth "fast")
+TICK_S = 1.0  # how often the waiting seconds in the caption move on
 TURN_BRIEFING_DELAY_S = 4.0  # the mod refreshes its queries right after a turn begins
 WINDOW_CHECK_S = 5.0
 DEVICE_CHECK_S = 2.0  # how often Windows' default microphone and speaker are checked
@@ -46,32 +62,12 @@ MIC_TEST_TICK_S = 0.1  # microphone test: how often the level goes to the panel
 ANALYSIS_SECTIONS = ("overview", "notifications", "cities", "units")
 ANALYSIS_WAIT_S = 6.0
 ANALYSIS_POLL_S = 0.2
-CONTEXT_SOURCES = {  # what the answer's game data came from (BriefingBuilder.last_source)
+CONTEXT_STEPS = {  # the answer's "read the game" step, by where the data came from
+    "mod_stale": "Mod 旧数据",
     "legacy": "旧版 Mod 数据",
     "external": "日志与存档",
     "none": "没有对局数据",
 }
-
-
-class Conversation:
-    """The last few question/answer pairs, so follow-ups make sense."""
-
-    def __init__(self, max_pairs: int = 6):
-        self.pairs: deque[tuple[str, str]] = deque(maxlen=max_pairs)
-
-    def add(self, question: str, answer: str) -> None:
-        if question and answer:
-            self.pairs.append((question, answer))
-
-    def messages(self) -> list[ChatMessage]:
-        out: list[ChatMessage] = []
-        for q, a in self.pairs:
-            out.append(ChatMessage("user", q))
-            out.append(ChatMessage("assistant", a))
-        return out
-
-    def clear(self) -> None:
-        self.pairs.clear()
 
 
 @dataclass
@@ -98,6 +94,9 @@ class _NullHud:
     def suspend(self, hidden: bool) -> None:
         pass
 
+    def speaking(self, on: bool) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -117,6 +116,8 @@ class Mentor:
         window_fn: Callable[[], Any] | None = None,
         console: Callable[[str], None] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
+        memory_path: Path | None = None,
+        timings_path: Path | None = None,
     ):
         self.cfg = cfg
         self.parts = parts
@@ -131,9 +132,15 @@ class Mentor:
         # Structured events for the control panel: question, step (what the answer
         # being prepared is doing), answer_partial, answer_done, answer_cancelled, say,
         # error, listening (key down), hearing (a voice started), recognizing (key up),
-        # idle, devices, mic_test / mic_level / mic_test_done (microphone test).
+        # idle, devices, mic_test / mic_level / mic_test_done (microphone test),
+        # depth (the thinking depth changed).
         self._on_event = on_event
-        self.conversation = Conversation()
+        # The conversation: recent exchanges word for word, older ones summarised,
+        # interrupted ones kept (saved in the data folder when a path is given).
+        self.conversation = ConversationMemory(memory_path)
+        self.depth = cfg.coach.depth if cfg.coach.depth in DEPTHS else "normal"
+        self._timings = TypicalTimes(timings_path)
+        self._phrases: dict[str, bytes] = {}  # fixed phrases, synthesised once
         self.window_mode = "unknown"
         self._loop: asyncio.AbstractEventLoop | None = None
         self._answer_task: asyncio.Task | None = None
@@ -166,7 +173,8 @@ class Mentor:
         """Key down: record. The caption says "请说话" until a voice is heard (:meth:`_watch_voice`)."""
         if self._recording is not None:  # the panel's button and the key both held
             return
-        self.interrupt()
+        # Thinking or speaking stops at once; the question stays remembered.
+        interrupted = self.interrupt()
         self._stop_mic_test("按了说话键，测试已取消")
         self._prewarm_routers()  # the question goes out a few seconds from now
         mic = self.parts.mic
@@ -184,8 +192,8 @@ class Mentor:
         mic.begin_segment()
         self._recording = trace
         self._recording_mic = mic
-        self.hud.show("listening", "请说话……")
-        self.emit("listening")
+        self.hud.show("listening", "已打断，请说话……" if interrupted else "请说话……")
+        self.emit("listening", interrupted=interrupted)
         self._spawn(self._watch_voice(mic, trace))
 
     async def _watch_voice(self, mic: Any, trace: tr.UtteranceTrace) -> None:
@@ -264,7 +272,7 @@ class Mentor:
             self.answer(question, source="game", context=context)
         )
 
-    async def _fresh_context(self, since: float | None) -> str:
+    async def _fresh_context(self, since: float | None) -> GameContext:
         """The game data, once the mod has re-read the main sections after ``since``."""
         if since is not None and self.store.observer_alive():
             loop = asyncio.get_running_loop()
@@ -280,14 +288,65 @@ class Mentor:
             for name in ANALYSIS_SECTIONS
         )
 
-    def interrupt(self) -> None:
-        """Stop talking now and drop the answer being prepared."""
+    def interrupt(self) -> bool:
+        """Stop talking now and drop the answer being prepared.
+
+        True when there was something to stop. The interrupted question (and
+        what was said of its answer) stays in the conversation memory.
+        """
+        stopped = False
         if self._answer_task is not None and not self._answer_task.done():
             self._answer_task.cancel()
+            stopped = True
         self._answer_task = None
+        if self._trail is not None:
+            self._trail.close()
         self._trail = None  # a cancelled answer reports no more steps
-        if self.parts.player is not None:
-            self.parts.player.stop()
+        player = self.parts.player
+        if player is not None:
+            stopped = stopped or bool(getattr(player, "busy", False))
+            player.stop()
+        return stopped
+
+    # ------------------------------------------------------------------
+    # Thinking depth
+    # ------------------------------------------------------------------
+
+    def _apply_depth(self) -> None:
+        """Deep-analysis models start their spare process with the depth's effort."""
+        router = self.parts.strategist
+        prefer = getattr(router, "prefer_effort", None)
+        if prefer is not None:
+            try:
+                prefer(depth_of(self.depth).effort)
+            except Exception:
+                log.debug("prefer_effort failed", exc_info=True)
+
+    def set_depth(self, level: str, *, source: str = "panel") -> bool:
+        """How hard deep analysis thinks from now on: fast | normal | deep | custom.
+
+        ``source`` is where the change came from: panel, voice or game (the
+        in-game panel's buttons). Voice and game changes are confirmed aloud,
+        since the in-game panel cannot show the mentor's reply.
+        """
+        if level not in DEPTHS:
+            self.emit("error", text=f"未知的思考深度：{level}")
+            return False
+        changed = level != self.depth
+        self.depth = level
+        self.cfg.coach.depth = level
+        if changed:
+            self._apply_depth()
+        d = depth_of(level)
+        self.emit("depth", level=level, label=d.label, source=source, changed=changed)
+        self.console(f"思考深度：{d.label}（{d.blurb}）")
+        if source in ("voice", "game"):
+            if changed:
+                text = f"好，思考深度调成{d.label}。{d.blurb}。"
+            else:
+                text = f"思考深度已经是{d.label}。"
+            self._spawn(self.say(text, kind="depth"))
+        return True
 
     def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
@@ -306,32 +365,57 @@ class Mentor:
     # ------------------------------------------------------------------
 
     def _new_trail(self) -> StepTrail:
+        if self._trail is not None:
+            self._trail.close()
         trail = StepTrail(self._trail_changed)
         self._trail = trail
+        self._spawn(self._tick(trail))
         return trail
+
+    async def _tick(self, trail: StepTrail) -> None:
+        """While the player waits, the seconds in the caption and the panel move on."""
+        while not trail.closed and trail is self._trail and not trail.answering:
+            await asyncio.sleep(TICK_S)
+            trail.tick()
+
+    def _end_trail(self, trail: StepTrail) -> None:
+        trail.close()
+        if self._trail is trail:
+            self._trail = None
 
     def _trail_changed(self, trail: StepTrail) -> None:
         if trail is not self._trail:  # an answer that was replaced or cancelled
             return
-        self.emit("step", steps=trail.to_list(), gist=trail.gist)
+        self.emit(
+            "step",
+            steps=trail.to_list(),
+            gist=trail.gist,
+            note=trail.note,
+            hint=trail.hint(),
+        )
         if not trail.answering:  # once words arrive, the caption shows them instead
             self.hud.show("thinking", trail.caption())
 
-    def _context_step(self, trail: StepTrail) -> None:
-        source = getattr(self.briefing, "last_source", "mod")
-        if source == "mod":
+    def _context_step(self, trail: StepTrail, ctx: GameContext) -> None:
+        if ctx.source == "mod":
             turn = self.store.turn
-            trail.set(
-                "context",
-                f"第 {turn} 回合局势" if turn is not None else "已读局势",
-                "done",
-            )
+            text = f"第 {turn} 回合局势" if turn is not None else "已读局势"
         else:
-            trail.set(
-                "context",
-                CONTEXT_SOURCES.get(source, "已读局势"),
-                "skip" if source == "none" else "done",
-            )
+            text = CONTEXT_STEPS.get(ctx.source, "已读局势")
+        trail.set(
+            "context",
+            text,
+            "skip" if ctx.source == "none" else "done",
+            detail=f"数据来源：{ctx.label}",
+        )
+
+    def _hud_speaking(self, on: bool) -> None:
+        speaking = getattr(self.hud, "speaking", None)
+        if speaking is not None:
+            try:
+                speaking(on)
+            except Exception:
+                log.debug("hud.speaking failed", exc_info=True)
 
     # ------------------------------------------------------------------
     # Microphone test (the panel's 测试麦克风 while the mentor runs)
@@ -456,6 +540,7 @@ class Mentor:
         """Recognise a recording and answer it. ``voiced``: the level detector heard a voice."""
         trail = trail or self._new_trail()
         if self.parts.stt is None:
+            self._end_trail(trail)
             self.hud.show("error", "没有可用的语音识别（运行 civ-mentor doctor 查看）")
             self.emit("error", text="没有可用的语音识别（在“组件”页下载本地识别模型）")
             return
@@ -466,9 +551,11 @@ class Mentor:
             text = (await self.parts.stt.transcribe(pcm, MIC_RATE)).strip()
         except asyncio.CancelledError:
             context.cancel()
+            self._end_trail(trail)
             raise
         except Exception as exc:
             context.cancel()
+            self._end_trail(trail)
             log.warning("speech recognition failed: %s", exc)
             self.hud.show("error", "语音识别失败")
             self.emit("error", text=f"语音识别失败：{exc}")
@@ -479,6 +566,7 @@ class Mentor:
         )
         if not text:
             context.cancel()
+            self._end_trail(trail)
             self.hud.show("idle", "（没听清）" if voiced else "（没听到声音）")
             self.emit("idle", reason="nothing_heard" if voiced else "no_voice")
             return
@@ -486,8 +574,10 @@ class Mentor:
         trail.set("stt", f"识别 {seconds:.1f} 秒", "done")
         await self.answer(text, trace, source="voice", trail=trail, context=context)
 
-    async def _read_context(self) -> str:
-        return await self.briefing.build(max_chars=self.cfg.coach.briefing_max_chars)
+    async def _read_context(self) -> GameContext:
+        return await self.briefing.build_context(
+            max_chars=self.cfg.coach.briefing_max_chars
+        )
 
     def _pick_router(self, text: str) -> tuple[str, Any]:
         fast, deep = self.parts.fast, self.parts.strategist
@@ -530,7 +620,19 @@ class Mentor:
         trail: StepTrail | None = None,
         context: asyncio.Future | None = None,
     ) -> str:
-        """Answer ``text``. ``context``: the game data, already being read (voice questions)."""
+        """Answer ``text``. ``context``: the game data, already being read (voice questions).
+
+        "思考深度调到快" and the like change the setting instead of asking a model.
+        """
+        level = parse_depth_command(text)
+        if level is not None:
+            if context is not None:
+                context.cancel()
+            if trail is not None:
+                self._end_trail(trail)
+            self.console(f"你：{text}")
+            self.set_depth(level, source="voice" if source == "voice" else "text")
+            return ""
         trace = trace or tr.UtteranceTrace("question")
         if trail is None or trail is not self._trail:
             trail = self._new_trail()
@@ -540,12 +642,18 @@ class Mentor:
         trail.question = text
         self.hud.show("thinking", trail.caption())
         self.emit(
-            "question", text=text, role=role, source=source, steps=trail.to_list()
+            "question",
+            text=text,
+            role=role,
+            source=source,
+            steps=trail.to_list(),
+            depth=self.depth,
         )
         if router is None or not getattr(router, "backends", None):
             if context is not None:
                 context.cancel()
             trail.set("model", "没有可用的模型", "fail")
+            self._end_trail(trail)
             msg = "没有可用的模型（检查 API key 或命令行工具，运行 civ-mentor doctor）"
             self.hud.show("error", msg)
             self.emit(
@@ -554,98 +662,202 @@ class Mentor:
             )
             return ""
         started = asyncio.get_running_loop().time()
-
+        turn = self.store.turn
+        said = [""]  # the answer so far: remembered with the question if interrupted
+        depth = depth_of(self.depth)
         ack_task = None
-        if role == "strategist" and speak and self.parts.tts is not None:
-            ack_task = asyncio.ensure_future(self._synth("好，我仔细想想。"))
+        try:
+            if (
+                role == "strategist"
+                and speak
+                and self.parts.tts is not None
+                and depth.key != "fast"
+            ):
+                ack_task = asyncio.ensure_future(self._phrase(ACK_PHRASE))
+            trail.set("context", "读局势")
+            ctx = await (context if context is not None else self._read_context())
+            self._context_step(trail, ctx)
+            images, extra_source, notes = await self._maybe_screenshot(
+                text, ctx, router, trail, trace, force_image
+            )
+            label = ctx.label + (f"，加上{extra_source}" if extra_source else "")
 
-        trail.set("context", "读局势")
-        briefing = await (context if context is not None else self._read_context())
-        self._context_step(trail)
-        images: list[ImageInput] = []
+            # What changes least comes first (slow game sections, the
+            # conversation), then the live game data and the question: the
+            # start of the prompt stays the same and is cached by the provider.
+            messages: list[ChatMessage] = []
+            stable = ctx.stable_message()
+            if stable:
+                messages.append(ChatMessage("developer", stable))
+            messages += self.conversation.messages()
+            messages.append(
+                ChatMessage(
+                    "developer",
+                    ctx.live_message(extra_source=extra_source, notes=notes),
+                )
+            )
+            messages.append(ChatMessage("user", text, images))
+            req = router.request(
+                system_prompt(role, self.cfg.coach.teaching_level, self.depth),
+                messages,
+                cache_key=f"civ-mentor-{role}",
+                on_attempt=trail.attempt,
+                on_reasoning=trail.reasoning,
+                on_status=trail.status,
+            )
+            effort: str | None = None
+            if role == "strategist":
+                effort = depth.effort
+                if effort is not None:
+                    req.effort_override = effort
+                if depth.min_tokens:
+                    req.max_output_tokens = max(req.max_output_tokens, depth.min_tokens)
+            trail.typical = lambda backend: self._timings.get(
+                TypicalTimes.key(backend, effort)
+            )
+            usage_before = self._usages(router)
+            trace.mark(tr.LLM_REQUEST)
+            deltas = router.stream(req)
+            footer = f"\n（数据：{label}）"
+
+            async def with_source() -> AsyncIterator[str]:
+                async for delta in deltas:
+                    yield delta
+                if said[0]:  # the text is complete: the caption says where it came from
+                    self.hud.show("answer", said[0] + footer)
+
+            def show(partial: str) -> None:
+                said[0] = partial
+                trail.first_words()
+                self.hud.show("answer", partial)
+                self.emit("answer_partial", text=partial)
+                if on_text:
+                    on_text(partial)
+
+            try:
+                if (
+                    speak
+                    and self.parts.tts is not None
+                    and self.parts.player is not None
+                ):
+                    answer = await self._speak(
+                        with_source(), trace, show, ack_task=ack_task
+                    )
+                else:
+                    answer = await self._collect(with_source(), trace, show)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("answer failed: %s", exc)
+                if not trail.answering:
+                    trail.failed(str(exc))
+                self.hud.show("error", "模型暂时没回应")
+                self.emit("error", text=f"模型暂时没回应：{str(exc)[:300]}")
+                trace.meta["error"] = str(exc)[:200]
+                self._finish(trace)
+                if speak:
+                    await self._speak_text("模型暂时没有回应，稍后再问一次。")
+                return ""
+        except asyncio.CancelledError:
+            trace.meta["cancelled"] = True
+            self._finish(trace)
+            # Interrupted: the question stays remembered with what was said of
+            # its answer, so the next question can add to it or refer back.
+            self.conversation.add(text, said[0], turn=turn, interrupted=True)
+            self.emit("answer_cancelled", text=said[0], remembered=True)
+            raise
+        finally:
+            self._end_trail(trail)
+            if ack_task is not None and not ack_task.done():
+                ack_task.cancel()
+        trail.first_words()  # an empty answer still ends the model step
+        backend = getattr(router, "last_backend", None)
+        trace.meta["backend"] = backend
+        if trail.first_words_s is not None and not trail.slow_start and trail.backend:
+            self._timings.update(
+                TypicalTimes.key(trail.backend, effort), trail.first_words_s
+            )
+        self.conversation.add(text, answer, turn=turn)
+        self.console(f"导师：{answer}")
+        done: dict[str, Any] = {
+            "text": answer,
+            "role": role,
+            "backend": backend,
+            "seconds": round(asyncio.get_running_loop().time() - started, 1),
+            "steps": trail.to_list(),
+            "data_source": label,
+            "memory": self.conversation.stats(),
+        }
+        if role == "strategist":
+            done["depth"] = self.depth
+        usage = self._usage_after(router, usage_before)
+        if usage:
+            done["usage"] = usage
+        self.emit("answer_done", **done)
+        self._finish(trace)
+        return answer
+
+    async def _maybe_screenshot(
+        self,
+        text: str,
+        ctx: GameContext,
+        router: Any,
+        trail: StepTrail,
+        trace: tr.UtteranceTrace,
+        force_image: bool | None,
+    ) -> tuple[list[ImageInput], str, str]:
+        """The game screenshot, only when the game data cannot answer.
+
+        Taken when the question is about the screen itself, or points at
+        something while the mod has not said what the mouse is on, or when
+        there is no game data at all. Returns (images, what to add to the
+        data source, a note for the model).
+        """
         takes_images = getattr(router, "takes_images", None)
-        want_image = (
+        want = (
             force_image
             if force_image is not None
             else (
                 self.cfg.vision.on_keypress
-                and (wants_screenshot(text) or not self.briefing.has_live_data())
+                and (
+                    wants_screenshot(text, knows_cursor=self.store.knows_cursor())
+                    or ctx.source == "none"
+                )
                 # a text-only model first in line: skip the screenshot altogether
                 and (takes_images is None or takes_images())
             )
         )
-        if want_image and self.capture_fn is not None:
-            trail.set("vision", "看画面")
-            image, reason = await self._screenshot()
-            if image is not None:
-                images.append(image)
-                trace.meta["image"] = True
-                briefing += "\n\n（附图是玩家当前的游戏画面，红圈是鼠标位置。）"
-                trail.set("vision", "附上画面", "done")
-            else:
-                if reason:
-                    briefing += f"\n\n（没有附上游戏画面：{reason}）"
-                trail.set("vision", "没截到画面", "skip", detail=reason)
+        if not want or self.capture_fn is None:
+            return [], "", ""
+        trail.set("vision", "看画面")
+        image, reason = await self._screenshot()
+        if image is not None:
+            trace.meta["image"] = True
+            trail.set("vision", "附上画面", "done")
+            return [image], "游戏截图", "（附图是玩家当前的游戏画面，红圈是鼠标位置。）"
+        trail.set("vision", "没截到画面", "skip", detail=reason)
+        return [], "", f"（没有附上游戏画面：{reason}）" if reason else ""
 
-        messages = self.conversation.messages()
-        messages.append(
-            ChatMessage(
-                "developer", "当前对局数据（只包含玩家自己能看到的信息）：\n" + briefing
-            )
-        )
-        messages.append(ChatMessage("user", text, images))
-        req = router.request(
-            system_prompt(role, self.cfg.coach.teaching_level),
-            messages,
-            cache_key=f"civ-mentor-{role}",
-            on_attempt=trail.attempt,
-            on_reasoning=trail.reasoning,
-        )
-        trace.mark(tr.LLM_REQUEST)
-        deltas = router.stream(req)
+    @staticmethod
+    def _usages(router: Any) -> dict[str, Any]:
+        return {
+            getattr(b, "name", ""): getattr(b, "last_usage", None)
+            for b in getattr(router, "backends", None) or []
+        }
 
-        def show(partial: str) -> None:
-            trail.first_words()
-            self.hud.show("answer", partial)
-            self.emit("answer_partial", text=partial)
-            if on_text:
-                on_text(partial)
-
-        try:
-            if speak and self.parts.tts is not None and self.parts.player is not None:
-                answer = await self._speak(deltas, trace, show, ack_task=ack_task)
-            else:
-                answer = await self._collect(deltas, trace, show)
-        except asyncio.CancelledError:
-            trace.meta["cancelled"] = True
-            self._finish(trace)
-            self.emit("answer_cancelled")
-            raise
-        except Exception as exc:
-            log.warning("answer failed: %s", exc)
-            if not trail.answering:
-                trail.failed(str(exc))
-            self.hud.show("error", "模型暂时没回应")
-            self.emit("error", text=f"模型暂时没回应：{str(exc)[:300]}")
-            trace.meta["error"] = str(exc)[:200]
-            self._finish(trace)
-            if speak:
-                await self._speak_text("模型暂时没有回应，稍后再问一次。")
-            return ""
-        trail.first_words()  # an empty answer still ends the model step
-        trace.meta["backend"] = getattr(router, "last_backend", None)
-        self.conversation.add(text, answer)
-        self.console(f"导师：{answer}")
-        self.emit(
-            "answer_done",
-            text=answer,
-            role=role,
-            backend=trace.meta["backend"],
-            seconds=round(asyncio.get_running_loop().time() - started, 1),
-            steps=trail.to_list(),
-        )
-        self._finish(trace)
-        return answer
+    def _usage_after(self, router: Any, before: dict[str, Any]) -> dict[str, int]:
+        """Tokens of the request just answered, when its backend reports them."""
+        name = getattr(router, "last_backend", None)
+        if not name:
+            return {}
+        usage = self._usages(router).get(name)
+        if usage is None or usage is before.get(name):
+            return {}
+        return {
+            "input": int(getattr(usage, "input_tokens", 0) or 0),
+            "cached": int(getattr(usage, "cached_tokens", 0) or 0),
+            "output": int(getattr(usage, "output_tokens", 0) or 0),
+        }
 
     def _finish(self, trace: tr.UtteranceTrace) -> None:
         trace.mark(tr.DONE)
@@ -672,6 +884,15 @@ class Mentor:
         except Exception as exc:
             log.warning("speech synthesis failed: %s", exc)
             return b""
+
+    async def _phrase(self, text: str) -> bytes:
+        """A fixed phrase (the "let me think" before deep analysis), synthesised once."""
+        pcm = self._phrases.get(text)
+        if pcm is None:
+            pcm = await self._synth(text)
+            if pcm:
+                self._phrases[text] = pcm
+        return pcm
 
     async def _speak(
         self,
@@ -704,6 +925,7 @@ class Mentor:
                 await queue.put(None)
 
         producer = asyncio.ensure_future(produce())
+        self._hud_speaking(True)  # the caption stays up while the answer is spoken
         try:
             if ack_task is not None:
                 ack = await ack_task
@@ -720,6 +942,7 @@ class Mentor:
             await producer
             await player.wait_idle()
         finally:
+            self._hud_speaking(False)
             if not producer.done():
                 producer.cancel()
             if ack_task is not None and not ack_task.done():
@@ -737,7 +960,11 @@ class Mentor:
         pcm = await self._synth(cleaned)
         if pcm:
             self.parts.player.enqueue(pcm, tag="say")
-            await self.parts.player.wait_idle()
+            self._hud_speaking(True)
+            try:
+                await self.parts.player.wait_idle()
+            finally:
+                self._hud_speaking(False)
 
     async def say(self, text: str, *, kind: str = "remark") -> None:
         self.hud.show("answer", text)
@@ -855,6 +1082,10 @@ class Mentor:
                 self._spawn(self.say(f"注意，{label}向你宣战了！", kind="alert"))
             elif ev.kind == "analyze_request":
                 self.request_analysis(ev.data.get("turn"), since=ev.at)
+            elif ev.kind == "depth":  # the in-game panel's 快 / 中 / 深 buttons
+                level = ev.data.get("level")
+                if isinstance(level, str):
+                    self.set_depth(level, source="game")
 
     # ------------------------------------------------------------------
     # Background loops
@@ -946,6 +1177,18 @@ class Mentor:
             except asyncio.TimeoutError:
                 pass
 
+    async def _warm_speech(self, warm: Callable[[], Any] | None) -> None:
+        try:
+            if warm is not None:
+                await warm()
+            else:
+                await self._synth("好")
+            strategist = self.parts.strategist
+            if strategist is not None and getattr(strategist, "backends", None):
+                await self._phrase(ACK_PHRASE)  # said before every deep analysis
+        except Exception:
+            log.debug("speech warm-up failed", exc_info=True)
+
     def stop(self) -> None:
         self._stopping.set()
 
@@ -974,12 +1217,14 @@ class Mentor:
                 key_down=key_down,
             )
             poller.start()
+        # The spare processes of command-line models start with the depth's effort.
+        self._apply_depth()
         for router in self._routers():
             self._spawn(router.prewarm())
         if self.parts.tts is not None:
             # The first edge-tts request pays import and DNS/TLS set-up (~5.7 s measured); do it now.
             warm = getattr(self.parts.tts, "warmup", None)
-            self._spawn(warm() if warm is not None else self._synth("好"))
+            self._spawn(self._warm_speech(warm))
         loops = [
             asyncio.ensure_future(self.game_loop()),
             asyncio.ensure_future(self.window_loop()),

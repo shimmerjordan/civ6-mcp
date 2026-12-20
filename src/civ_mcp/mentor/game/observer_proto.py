@@ -12,7 +12,8 @@ or cut lines. ``kind`` is one of:
 * ``qb`` / ``ql`` / ``qe`` begin, line and end of one run of a named query;
   ``ql`` payloads are the query's output lines, split into ``part/total``
   pieces so that no log line gets near the game's ~2,000-character cut
-* ``ev`` game event and ``fo`` focus (selected unit or city), payload JSON
+* ``ev`` game event and ``fo`` focus, payload JSON: name ``focus`` is the
+  selected unit or city, name ``cursor`` the map tile the mouse rests on
 
 Payloads are escaped so they never contain a raw ``|``, newline or ``%``
 (``print`` in the game goes through a printf-style formatter): ``~t`` is
@@ -113,6 +114,7 @@ class ObserverEvent:
 class FocusUpdate:
     data: dict[str, Any]
     received_at: float = field(default_factory=time.time)
+    name: str = "focus"  # focus (selected unit or city) | cursor (tile under the mouse)
 
 
 @dataclass
@@ -230,9 +232,9 @@ class ObserverDecoder:
                 return []
             if not isinstance(data, dict):
                 data = {"value": data}
-            return (
-                [ObserverEvent(f.name, data)] if f.kind == "ev" else [FocusUpdate(data)]
-            )
+            if f.kind == "ev":
+                return [ObserverEvent(f.name, data)]
+            return [FocusUpdate(data, name=f.name)]
         key = (f.name, f.run)
         if f.kind == "qb":
             # A newer run of the same query supersedes an unfinished older one.

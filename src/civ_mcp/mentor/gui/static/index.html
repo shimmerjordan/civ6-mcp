@@ -86,8 +86,12 @@
         <div class="card-head">
           <h2>对话</h2>
           <div class="card-tools">
+            <div class="seg" id="depth-seg" title="深度分析（问“详细分析”“长期规划”这类问题时）想多久。快：不长时间思考，几秒内回答；中：稍微想一下；深：想得久，适合回合间隙；按模型页：用“模型”页里每个模型自己的思考强度。马上生效，不用重启。游戏里也能改：局势速览面板，或者说“思考深度调到快”。">
+              <span class="seg-label">思考深度</span>
+              <button data-depth="fast">快</button><button data-depth="normal">中</button><button data-depth="deep">深</button><button data-depth="custom">按模型页</button>
+            </div>
             <button class="btn ghost small" id="btn-briefing" title="让导师现在说一遍本回合该注意什么">回合提醒</button>
-            <button class="btn ghost small" id="btn-interrupt" title="停止朗读和正在生成的回答">打断</button>
+            <button class="btn ghost small" id="btn-interrupt" title="停止思考和朗读（问过的问题会记住，可以接着补充）。游戏里按说话键也会立即打断">打断</button>
             <button class="btn ghost small" id="btn-clear" title="清空对话，导师也会忘掉之前聊过的内容">清空</button>
           </div>
         </div>
@@ -241,7 +245,7 @@
           <label>讲解程度</label><select data-field="coach.teaching_level"></select>
           <label></label><label class="check"><input type="checkbox" data-field="coach.turn_briefing">轮到我时主动提醒本回合要注意的事</label>
           <label>每回合主动提醒</label><input type="number" data-field="coach.max_proactive_per_turn" min="0" max="6" step="1">
-          <label></label><label class="check"><input type="checkbox" data-field="vision.on_keypress">需要时附上一张游戏画面给模型看（只截游戏窗口）</label>
+          <label></label><label class="check" title="平时只用 Mod 实时读取的游戏数据（选中的单位城市、鼠标停着的地块都有）；只有问到“屏幕上”“截图”之类，或者读不到任何对局数据时才截图"><input type="checkbox" data-field="vision.on_keypress">问到屏幕本身、或读不到对局数据时，附上一张游戏画面（只截游戏窗口）</label>
         </div>
       </div>
 
@@ -253,6 +257,7 @@
           <label>不透明度</label>
           <div class="range-row"><input type="range" data-field="hud.opacity" min="0.4" max="1" step="0.02"><output data-for="hud.opacity"></output></div>
           <label>离底部</label><input type="number" data-field="hud.bottom_margin" min="0" max="800" step="10">
+          <label>阅读速度</label><div class="inline"><input type="number" data-field="hud.read_chars_per_s" min="1" max="30" step="0.5"><span class="muted small">字/秒：回答按字数留在屏幕上（至少 6 秒，朗读时一直显示）；看不完就调小</span></div>
         </div>
       </div>
 

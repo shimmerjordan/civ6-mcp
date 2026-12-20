@@ -94,7 +94,12 @@ class RoleRouter:
     def _request_for(self, index: int, req: ChatRequest) -> ChatRequest:
         opt = self._opt(index)
         changes: dict[str, Any] = {}
-        if opt.effort is not None:
+        if req.effort_override is not None:
+            # The player's thinking depth wins over the row's own effort. Command-line
+            # backends read effort_override themselves (it picks their process).
+            if req.reasoning_effort != req.effort_override:
+                changes["reasoning_effort"] = req.effort_override
+        elif opt.effort is not None:
             changes["reasoning_effort"] = opt.effort
         if not opt.vision and any(m.images for m in req.messages):
             changes["messages"] = [
@@ -155,6 +160,21 @@ class RoleRouter:
                 await self.backends[index].prewarm()
             except Exception as exc:
                 log.debug("prewarm failed for %s: %s", self.backends[index].name, exc)
+
+    def prefer_effort(self, effort: str | None) -> None:
+        """The effort most requests will now carry (the player's thinking depth).
+
+        Command-line backends start their spare process with it, so the next
+        question does not wait for a process with the new effort. None goes
+        back to each row's own effort.
+        """
+        for backend in self.backends:
+            prefer = getattr(backend, "prefer_effort", None)
+            if prefer is not None:
+                try:
+                    prefer(effort, role=self.role_name)
+                except Exception as exc:
+                    log.debug("prefer_effort failed for %s: %s", backend.name, exc)
 
     def describe(self) -> list[str]:
         """Backend names with their effort, for status displays."""
@@ -266,7 +286,10 @@ def build_router(
             # Roles share one backend per CLI, model and effort, so they share its warm spare.
             shared_key = f"cli:{provider_name}:{model}:{effort}"
             if shared_key in clients:
-                backends.append(clients[shared_key])
+                shared = clients[shared_key]
+                # This role asks with the configured effort until the player picks a depth.
+                shared.prefer_effort(None, role=role_name)
+                backends.append(shared)
                 opts.append(RouteOpts(effort=None, vision=vision))
                 continue
             env = dict(provider.env)
@@ -301,6 +324,7 @@ def build_router(
                 keep_warm=provider.keep_warm,
             )
             backend.effort = effort
+            backend.prefer_effort(None, role=role_name)
             clients[shared_key] = backend
             backends.append(backend)
             opts.append(RouteOpts(effort=None, vision=vision))

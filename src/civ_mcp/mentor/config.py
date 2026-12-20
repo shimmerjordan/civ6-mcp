@@ -115,10 +115,17 @@ class GameConfig:
     poll_ms: int = 200
 
 
+DEPTH_LEVELS = ("fast", "normal", "deep", "custom")  # brain.prompts.DEPTHS
+
+
 @dataclass
 class CoachConfig:
     turn_briefing: bool = True
     teaching_level: str = "normal"  # off | light | normal | intense
+    # How hard deep analysis thinks: fast (not at all) | normal (a little) |
+    # deep (long) | custom (each model's own effort from the 模型 page).
+    # Changed from the panel, by voice or in game without a restart.
+    depth: str = "normal"
     max_proactive_per_turn: int = 2
     briefing_refresh_s: float = 15.0
     briefing_max_chars: int = 12000
@@ -131,6 +138,9 @@ class HudConfig:
     width_ratio: float = 0.62
     bottom_margin: int = 150
     opacity: float = 0.92
+    # An answer stays on screen long enough to be read at this many characters
+    # a second (at least 6 s, at most 90 s), and for as long as it is spoken.
+    read_chars_per_s: float = 5.0
 
 
 @dataclass
@@ -506,6 +516,10 @@ def validate_config(cfg: MentorConfig) -> None:
         raise ValueError("tts.engine must be edge or sapi")
     if cfg.coach.teaching_level not in ("off", "light", "normal", "intense"):
         raise ValueError("coach.teaching_level must be off, light, normal or intense")
+    if cfg.coach.depth not in DEPTH_LEVELS:
+        raise ValueError("coach.depth must be fast, normal, deep or custom")
+    if not 1.0 <= cfg.hud.read_chars_per_s <= 30.0:
+        raise ValueError("hud.read_chars_per_s must be between 1 and 30")
     if not 0.3 <= cfg.panel.opacity <= 1.0:
         raise ValueError("panel.opacity must be between 0.3 and 1.0")
     if cfg.advisor.mcp_profile not in MCP_PROFILES:
@@ -657,7 +671,7 @@ edge_rate = "+10%"
 edge_proxy = ""        # edge-tts 一般直连即可
 
 [vision]
-on_keypress = true     # 按下说话键时截一张游戏画面一起发给模型
+on_keypress = true     # 问到屏幕本身（“屏幕上”“截图”）或读不到对局数据时，截一张游戏画面发给模型
 max_edge = 1280
 detail = "auto"
 
@@ -670,11 +684,14 @@ use_tuner = false      # 单机练习时可开；联机里 FireTuner 不可用
 [coach]
 turn_briefing = true
 teaching_level = "normal"   # off | light | normal | intense
+depth = "normal"            # 深度分析的思考深度：fast 快 | normal 中 | deep 深 | custom 按“模型”页
+                            # （也可以在游戏里的“局势速览”或说“思考深度调到快”来改）
 max_proactive_per_turn = 2
 
 [hud]
 enabled = true
 font_size = 18
+read_chars_per_s = 5        # 字幕按每秒读几个字留在屏幕上（至少 6 秒，说话时一直显示）
 
 [panel]
 auto_start = true      # 打开控制面板（CivMentor.exe）时自动启动导师

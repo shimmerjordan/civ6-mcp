@@ -608,6 +608,42 @@ def test_controller_checks_secrets_before_storing_them(controller, monkeypatch):
     ]
 
 
+def test_depth_buttons_keep_the_choice_and_tell_the_running_mentor(controller):
+    assert controller.state()["depth"] == "normal"
+    assert controller.action("set_depth", {"level": "fast"}) == {
+        "depth": "fast",
+        "sent": False,
+    }
+    assert controller.cfg.coach.depth == "fast"
+    assert 'depth = "fast"' in controller.config_path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        controller.action("set_depth", {"level": "loud"})
+    sent: list[dict] = []
+    controller.engine = SimpleNamespace(
+        alive=True, proc=None, send=lambda cmd: sent.append(cmd) or True
+    )
+    assert controller.set_depth("deep") == {"depth": "deep", "sent": True}
+    assert sent == [{"cmd": "set_depth", "level": "deep"}]
+    # Changed by voice or with the in-game buttons: the engine reports it and
+    # the choice is kept for the next start.
+    controller._on_engine_event(
+        {"type": "depth", "level": "normal", "source": "voice", "changed": True}
+    )
+    assert controller.cfg.coach.depth == "normal"
+    # Back to the default, which the file leaves out.
+    assert "depth =" not in controller.config_path.read_text(encoding="utf-8")
+
+
+def test_clearing_the_history_forgets_the_saved_memory(controller):
+    from civ_mcp.mentor.brain.mentor import MEMORY_FILE
+
+    memory = controller.cfg.data_dir / MEMORY_FILE
+    memory.parent.mkdir(parents=True, exist_ok=True)
+    memory.write_text("{}", encoding="utf-8")
+    assert controller._clear_history() == {"cleared": True}
+    assert not memory.exists()
+
+
 def test_controller_opens_on_defaults_when_the_config_is_broken(tmp_path):
     path = tmp_path / "mentor.toml"
     path.write_text("[coach\nteaching_level = ", encoding="utf-8")

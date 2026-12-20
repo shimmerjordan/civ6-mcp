@@ -440,16 +440,55 @@ rawset(Map, "GetUnitsAt", function(x, y)
     end}
 end)
 rawset(PlayersVisibility[0], "IsVisible", function(_, x, y) return not (x == 8 and y == 10) end)
+
+-- The era panel's numbers: no countdown yet, the era ends between turns 50 and 60.
+local eras = Game.GetEras()
+rawset(eras, "GetNextEraCountdown", function() return -1 end)
+rawset(eras, "GetCurrentEraMinimumEndTurn", function() return 50 end)
+rawset(eras, "GetCurrentEraMaximumEndTurn", function() return 60 end)
+GlobalParameters = {NEXT_ERA_TURN_COUNTDOWN = 10}
+"""
+
+# A quiet turn: peace, nothing blocking, cities content, nothing piled up.
+_CALM = r"""
+UNITS_AT = {}
+NotificationManager.GetList = function() return {} end
+local atWar = Players[0].GetDiplomacy
+rawset(Players[0], "GetDiplomacy", function(self)
+    return setmetatable({IsAtWarWith = function() return false end}, {__index = atWar(self)})
+end)
+rawset(Players[0], "GetTreasury", function() return {GetGoldBalance = function() return 120 end,
+    GetGoldYield = function() return 10 end, GetTotalMaintenance = function() return 4 end} end)
+rawset(Players[0], "GetGovernors", function() return {GetGovernorPoints = function() return 2 end,
+    GetGovernorPointsSpent = function() return 2 end} end)
+rawset(Players[0], "GetInfluence", function() return {GetTokensToGive = function() return 0 end} end)
+for _, c in Players[0]:GetCities():Members() do
+    rawset(c, "GetGrowth", function() return {GetFoodSurplus = function() return 2 end,
+        GetTurnsUntilGrowth = function() return 3 end, GetHousing = function() return 10 end,
+        GetAmenities = function() return 3 end, GetAmenitiesNeeded = function() return 2 end} end)
+    rawset(c, "GetCulturalIdentity", function() return {GetLoyaltyPerTurn = function() return 1 end,
+        GetLoyalty = function() return 100 end} end)
+end
 """
 
 
-def _panel():
+def _panel(extra: str = ""):
     """The mod after the game view has loaded and the first reads are done (20 s)."""
-    lua, g, printed = _run_mod(ticks=4, setup=_PANEL_ENV)
+    lua, g, printed = _run_mod(ticks=4, setup=_PANEL_ENV + extra)
     lua.eval("fire")("LoadGameViewStateDone")
     for _ in range(76):
         g.UPDATE(0.25)
     return lua, g, printed
+
+
+def _digest_lines(extra: str = "") -> tuple[list[str], object]:
+    lua, g, _ = _panel(extra)
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    return g.Controls.DigestBody.text.split("[NEWLINE]"), g
+
+
+def _tag(s: str) -> str:
+    return f"[COLOR:ResGoldLabelCS]{s}[ENDCOLOR]"
 
 
 def test_panel_button_joins_the_launch_bar_once():
@@ -477,15 +516,26 @@ def test_panel_digest_shows_what_this_turn_needs():
     def red(s):
         return f"[COLOR_Civ6Red]{s}[ENDCOLOR]"
 
-    assert lines[0] == (
+    # One sentence on where things stand, one on what to do first: threats
+    # before the end-turn chores, which come in a few words of their own.
+    assert lines[0] == _tag("局势：") + (
+        "正和Egypt交战，Roma、Ostia附近有敌军；2 座城，"
+        "离黄金时代还差 8 分（本时代还剩 10–18 回合）。"
+    )
+    assert lines[1] == _tag("建议：") + "先守住Roma、Ostia，再给城市选生产、派使者。"
+    assert lines[2] == ""
+    assert lines[3] == (
         "[ICON_Science]25.5  [ICON_Culture]18.5  [ICON_Gold]500（+30）"
         "  [ICON_Faith]12.5（+2.5）  [ICON_Favor]45"
     )
-    assert lines[1] == "研究：Pottery（3 回合）    市政：Craftsmanship（6 回合）"
-    assert lines[2] == "时代分 12（黑暗线 10 · 黄金线 20）：离黄金时代还差 8 分"
+    assert lines[4] == "研究：Pottery（3 回合）    市政：Craftsmanship（6 回合）"
+    # The era ends no sooner than the countdown the game always runs first.
+    assert lines[5] == (
+        "时代分 12（黑暗线 10 · 黄金线 20）：离黄金时代还差 8 分（本时代还剩 10–18 回合）"
+    )
 
     def section(title):
-        start = lines.index(f"[COLOR:ResGoldLabelCS]【{title}】[ENDCOLOR]") + 1
+        start = lines.index(_tag(f"【{title}】")) + 1
         end = lines.index("", start) if "" in lines[start:] else len(lines)
         return lines[start:end]
 
@@ -495,15 +545,15 @@ def test_panel_digest_shows_what_this_turn_needs():
         "[ICON_Bullet]选择生产项目",
         "[ICON_Bullet]派遣使者",
     ]
-    # Envoys are already a blocker, so they are not repeated as a note.
+    # One line per kind of problem, every city named (nothing cut off);
+    # envoys are already a blocker, so they are not repeated as a note.
     assert section("值得注意") == [
-        "[ICON_Bullet]Roma住房满了，长人会变慢",
-        "[ICON_Bullet]Roma宜居度不够（1/2）",
-        "[ICON_Bullet]Roma忠诚度在下降（每回合 -3.5）",
-        "[ICON_Bullet]Ostia宜居度不够（1/2）",
-        "[ICON_Bullet]Ostia忠诚度在下降（每回合 -3.5）",
+        "[ICON_Bullet]忠诚度在下降：Roma（每回合 -3.5）、Ostia（每回合 -3.5）",
+        "[ICON_Bullet]宜居度不够：Roma（1/2）、Ostia（1/2）",
+        "[ICON_Bullet]住房满了，长人会变慢：Roma（7/6）",
         "[ICON_Bullet]有 1 个总督头衔还没用",
     ]
+    assert "……" not in controls.DigestBody.text
     assert section("城市 2 座")[0] == " · ".join(
         [
             "Roma [ICON_Citizen]7",
@@ -526,6 +576,203 @@ def test_panel_digest_shows_what_this_turn_needs():
     )  # never looked at the hidden plot
     assert controls.DigestScroll.sized >= 1
     assert g.CALLS.REQUEST is None
+
+
+def test_panel_summary_on_a_quiet_turn_says_there_is_nothing_urgent():
+    lines, _ = _digest_lines(_CALM)
+    assert lines[0] == _tag("局势：") + (
+        "没有战事；2 座城，离黄金时代还差 8 分（本时代还剩 10–18 回合）。"
+    )
+    assert (
+        lines[1] == _tag("建议：") + "没有急事，按计划发展；可以想想下一个区域或奇观。"
+    )
+    assert _tag("【值得注意】") not in lines
+
+
+def test_panel_summary_puts_problems_in_order_and_spending_after_them():
+    # Peace, but a dark age ahead, gold piling up and an idle governor title.
+    dark = r"""
+    rawset(Game.GetEras(), "GetPlayerCurrentScore", function() return 4 end)
+    rawset(Players[0], "GetTreasury", function() return {GetGoldBalance = function() return 650 end,
+        GetGoldYield = function() return 20 end, GetTotalMaintenance = function() return 4 end} end)
+    """
+    lines, _ = _digest_lines(_CALM + dark)
+    assert lines[0] == _tag("局势：") + (
+        "没有战事；2 座城，时代分还差 6 分才能避开黑暗时代（本时代还剩 10–18 回合）。"
+    )
+    assert (
+        lines[1]
+        == _tag("建议：") + "先多拿时代分，避开黑暗时代，再花掉攒下的 650 金币。"
+    )
+
+
+def test_panel_lists_every_city_and_groups_their_problems():
+    many = r"""
+    local roma = nil
+    for _, c in Players[0]:GetCities():Members() do roma = roma or c end
+    local list = {}
+    for i = 1, 15 do
+        list[i] = setmetatable({GetName = function() return "City" .. i end,
+            GetBuildQueue = function() return {GetSize = function() return 0 end} end}, {__index = roma})
+    end
+    rawset(Players[0], "GetCities", function() return {Members = function() return ipairs(list) end} end)
+    """
+    lines, _ = _digest_lines(_CALM + many)
+    names = "、".join(f"City{i}" for i in range(1, 16))
+    assert lines[1] == _tag("建议：") + "给City1、City2、City3 等 15 座城选生产。"
+    assert f"[ICON_Bullet]没有在生产：{names}" in lines
+    start = lines.index(_tag("【城市 15 座】")) + 1
+    assert [line.split(" ")[0] for line in lines[start : start + 15]] == [
+        f"City{i}" for i in range(1, 16)
+    ]
+
+
+@pytest.mark.parametrize(
+    "culture, turns",
+    [
+        # The game's civics tree asks GetTurnsToProgressCivic first.
+        ("rawset(c, 'GetTurnsToProgressCivic', function() return 4 end)", "4"),
+        # Neither turn count works: worked out from cost, progress and culture.
+        (
+            "rawset(c, 'GetTurnsToProgressCivic', function() return -1 end)\n"
+            "rawset(c, 'GetTurnsLeftOnCurrentCivic', function() error('not here') end)",
+            "2",
+        ),
+    ],
+)
+def test_panel_civic_turns_have_fallbacks(culture, turns):
+    setup = f"""
+    local base = Players[0].GetCulture
+    local c = base(Players[0])
+    {culture}
+    rawset(Players[0], "GetCulture", function() return c end)
+    """
+    lines, _ = _digest_lines(setup)
+    assert lines[4].endswith(f"市政：Craftsmanship（{turns} 回合）")
+
+
+def test_panel_depth_buttons_ask_the_mentor_and_say_so():
+    lua, g, printed = _panel()
+    controls = g.Controls
+    # Every button is labelled from the Lua too, not only by the XML.
+    assert controls.DigestAsk.text == "请导师分析本回合"
+    assert controls.DigestRefresh.text == "刷新"
+    assert [controls[n].text for n in ("DepthFast", "DepthNormal", "DepthDeep")] == [
+        "快",
+        "中",
+        "深",
+    ]
+    assert controls.DigestStatus.text.startswith("只显示你自己看得到的信息")
+    lua.execute("click(LAUNCH.LaunchItemButton)")
+    before = len(printed)
+    lua.execute("click(Controls.DepthFast)")
+    lua.execute("click(Controls.DepthFast)")  # the same again right away: sent once
+    assert controls.DigestStatus.text.startswith("已请导师把思考深度调成“快”")
+    lua.execute("click(Controls.DepthDeep)")  # a different level goes at once
+    for _ in range(16):  # four seconds later the same level may go again
+        g.UPDATE(0.25)
+    lua.execute("click(Controls.DepthDeep)")
+    items = ObserverDecoder().feed_many(printed[before:])
+    asks = [(i.name, i.data) for i in items if isinstance(i, ObserverEvent)]
+    assert asks == [
+        ("depth", {"level": "fast"}),
+        ("depth", {"level": "deep"}),
+        ("depth", {"level": "deep"}),
+    ]
+    events = GameStore().ingest_lua_lines(printed[before:])
+    assert [e.data for e in events if e.kind == "depth"] == [
+        {"level": "fast"},
+        {"level": "deep"},
+        {"level": "deep"},
+    ]
+    assert g.CALLS.REQUEST is None
+
+
+# The mouse over a 4x2 map: (0,0) is the player's tile with iron, a mine and
+# an Egyptian unit; (1,0) is unexplored; (2,0) was seen once but is out of view
+# now, with iron the player cannot see yet.
+_CURSOR_ENV = r"""
+CURSOR = 0
+OVER_WORLD = true
+rawset(UI, "GetCursorPlotID", function() return CURSOR end)
+UIManager = {GetMouseOverWorld = function() return OVER_WORLD end}
+GameInfo.Terrains = {[0] = {Name = "Grassland"}}
+rawset(Map.GetPlotByIndex(2), "GetResourceType", function() return 0 end)
+rawset(PlayersVisibility[0], "IsRevealed", function(_, x, y) return not (x == 1 and y == 0) end)
+rawset(PlayersVisibility[0], "IsVisible", function(_, x, y) return x == 0 and y == 0 end)
+local iron = GameInfo.Resources["RESOURCE_IRON"].Hash
+rawset(Players[0], "GetResources", function() return {IsResourceVisible = function(_, h)
+    return h ~= iron or CURSOR == 0 end} end)
+local egyptian = setmetatable({GetOwner = function() return 1 end, GetType = function() return 0 end,
+    GetMaxDamage = function() return 100 end, GetDamage = function() return 30 end}, {})
+LOOKED = {}
+rawset(Map, "GetUnitsAt", function(x, y)
+    LOOKED[x .. "," .. y] = true
+    if x ~= 0 or y ~= 0 then return nil end
+    return {Units = function() local done = false; return function()
+        if done then return nil end; done = true; return egyptian end end}
+end)
+"""
+
+
+def _cursor_frames(printed: list[str]) -> list[dict]:
+    return [
+        i.data
+        for i in ObserverDecoder().feed_many(printed)
+        if isinstance(i, FocusUpdate) and i.name == "cursor"
+    ]
+
+
+def test_cursor_reports_the_resting_tile_as_the_player_sees_it():
+    lua, g, printed = _run_mod(ticks=8, setup=_CURSOR_ENV)
+    (own,) = _cursor_frames(printed)
+    assert own == {
+        "x": 0,
+        "y": 0,
+        "visible": True,
+        "terrain": "Grassland",
+        "resource": "Iron",
+        "improvement": "Mine",
+        "owner": "你",
+        "units": ["Egypt的Warrior（生命 70）"],
+    }
+
+    def rest_on(plot: int, ticks: int = 4) -> list[dict]:
+        before = len(printed)
+        g.CURSOR = plot
+        for _ in range(ticks):
+            g.UPDATE(0.25)
+        return _cursor_frames(printed[before:])
+
+    assert rest_on(3, ticks=2) == []  # passing over a tile says nothing
+    assert rest_on(1) == [{"x": 1, "y": 0, "seen": False}]  # unexplored: only where
+    (seen_before,) = rest_on(2)
+    assert seen_before["visible"] is False and "resource" not in seen_before
+    assert "units" not in seen_before and not g.LOOKED["2,0"]
+    assert rest_on(2, ticks=40) == []  # still resting there: not repeated
+    g.OVER_WORLD = False
+    assert rest_on(0) == []  # the mouse is over a panel
+    g.OVER_WORLD = True
+    assert len(rest_on(0)) == 1
+    assert g.CALLS.REQUEST is None
+
+
+def test_store_keeps_the_cursor_tile_apart_from_the_selection():
+    _, _, printed = _run_mod(ticks=8, setup=_CURSOR_ENV)
+    store = GameStore()
+    events = store.ingest_lua_lines(printed)
+    assert not [e for e in events if e.kind == "focus"]  # the mouse is no event
+    assert store.focus is None or store.focus == {}
+    assert store.knows_cursor()
+    line = store.cursor_line()
+    assert line.startswith("玩家光标所在地块：(0,0) Grassland，")
+    for part in (
+        "资源 Iron",
+        "改良 Mine",
+        "属于 你",
+        "单位：Egypt的Warrior（生命 70）",
+    ):
+        assert part in line
 
 
 def test_panel_closes_with_escape_and_leaves_other_keys_alone():
@@ -597,7 +844,21 @@ def test_panel_xml_has_every_control_the_lua_uses():
     ids = {e.get("ID") for e in root.iter() if e.get("ID")}
     code = om.strip_lua_comments(om.generate_lua())
     used = set(re.findall(r"Controls\.(\w+)", code))
+    depth = set(re.findall(r'id = "(\w+)"', code))  # Controls[d.id]
+    assert depth == {"DepthFast", "DepthNormal", "DepthDeep"}
+    used |= depth
     assert used and used <= ids, used - ids
+    # Buttons with text use the game's text button styles: ButtonControl
+    # showed none in game.
+    buttons = {e.get("ID"): e for e in root.iter("GridButton")}
+    assert set(buttons) == {"DigestRefresh", "DigestAsk"} | depth
+    for button in buttons.values():
+        assert button.get("Style") in {
+            "MainButton",
+            "ButtonLightWeight",
+            "ButtonLightweightSmall",
+        }
+        assert button.get("String")
     instances = {e.get("Name"): e for e in root.findall("Instance")}
     assert set(re.findall(r'BuildInstanceForControl\("(\w+)"', code)) == set(instances)
     button = instances["LaunchBarItem"].find("Button")
@@ -717,10 +978,35 @@ def test_briefing_without_any_data_says_so(tmp_path):
     assert "实时状态" in text and "读不到" in text
 
 
-def test_briefing_with_mod_sections_lists_them_with_age():
+def test_briefing_keeps_slow_sections_without_age_and_names_the_source():
     store = GameStore()
     lines, _ = _query_lines(1, "policies", 1, ["GOV|GOVERNMENT_CHIEFDOM|酋邦"])
     store.ingest_lua_lines(lines)
     store.sections["policies"].updated_at = time.time() - 30
-    text = asyncio.run(BriefingBuilder(store).build(max_chars=4000))
-    assert "【政体与政策】（30秒前）" in text
+    ctx = asyncio.run(BriefingBuilder(store).build_context(max_chars=4000))
+    # No heartbeat: this is what the mod read last, and the player is told so.
+    assert ctx.source == "mod_stale"
+    assert ctx.label == "Mod 最后一次读到的数据（不到 1 分钟前，可能过时）"
+    # Slow sections carry no age, so the start of the prompt stays the same
+    # from one question to the next (prompt caching).
+    assert ctx.stable.startswith("【政体与政策】\n")
+    assert "【政体与政策】" not in ctx.live
+    assert ctx.live_message().startswith(
+        "实时局势（只含玩家自己能看到的信息）：\n数据来源：Mod 最后一次读到的数据"
+    )
+    assert ctx.text.startswith("对局背景（只含玩家自己能看到的信息，变化较慢）：\n")
+    assert asyncio.run(BriefingBuilder(store).build(max_chars=4000)) == ctx.text
+
+
+def test_briefing_from_the_running_mod_ages_only_the_live_sections():
+    _, _, printed = _run_mod()
+    store = GameStore()
+    store.ingest_lua_lines(printed)
+    ctx = asyncio.run(BriefingBuilder(store).build_context(max_chars=20000))
+    assert ctx.source == "mod"
+    assert ctx.label == "Mod 实时读取的游戏数据（第 42 回合）"
+    assert ctx.stable and "秒前" not in ctx.stable
+    assert re.search(r"【[^】]+】（\d+秒前）", ctx.live)
+    assert ctx.live_message(extra_source="游戏截图").splitlines()[1] == (
+        "数据来源：Mod 实时读取的游戏数据（第 42 回合），加上游戏截图"
+    )

@@ -7,14 +7,16 @@ line. stdout carries events (``hello``, ``ready``, ``status`` every second,
 answer being prepared is doing), ``answer_partial``, ``answer_done``, ``say``,
 ``hud``, ``devices`` after following Windows to another sound device,
 ``mic_test`` / ``mic_level`` / ``mic_test_done`` during a microphone test,
-``log``, ``error``, ``stopped``); stdin carries commands::
+``depth`` when the thinking depth changed (panel, voice or the in-game
+panel), ``log``, ``error``, ``stopped``); stdin carries commands::
 
     {"cmd": "ask", "text": "...", "speak": true}   a typed question
     {"cmd": "ptt", "down": true|false}             the panel's talk button
-    {"cmd": "interrupt"}                           stop speaking now
+    {"cmd": "interrupt"}                           stop thinking and speaking now
     {"cmd": "briefing"}                            turn reminder now
     {"cmd": "dump_briefing"}                       send the data the model sees
     {"cmd": "clear_history"}                       forget the conversation
+    {"cmd": "set_depth", "level": "fast"}          fast | normal | deep | custom
     {"cmd": "mic_test", "seconds": 4}              record and recognise locally
     {"cmd": "stop"}                                shut down
 
@@ -134,6 +136,11 @@ class IpcHud:
             self.inner.suspend(hidden)
         self.writer.emit("hud_suspended", hidden=hidden)
 
+    def speaking(self, on: bool) -> None:
+        speaking = getattr(self.inner, "speaking", None)
+        if speaking is not None:
+            speaking(on)
+
     def close(self) -> None:
         if self.inner is not None:
             self.inner.close()
@@ -180,6 +187,10 @@ def status_payload(mentor: Any) -> dict[str, Any]:
         "me": me,
         "activity": mentor.activity(),
         "line": store.status_line(),
+        "depth": getattr(mentor, "depth", ""),
+        "memory": mentor.conversation.stats()
+        if hasattr(mentor.conversation, "stats")
+        else {},
     }
 
 
@@ -210,6 +221,8 @@ def handle_command(mentor: Any, writer: EventWriter, cmd: dict[str, Any]) -> Non
     elif name == "clear_history":
         mentor.conversation.clear()
         writer.emit("log", level="info", text="已清空对话记录")
+    elif name == "set_depth":
+        mentor.set_depth(str(cmd.get("level") or ""), source="panel")
     elif name == "say":
         mentor._spawn(mentor.say(str(cmd.get("text") or "")))
     elif name == "mic_test":
@@ -409,6 +422,7 @@ def run_engine(
             else _backend_names(parts.briefing)
         ),
         "hud": mentor.hud.inner is not None,
+        "depth": mentor.depth,
     }
     if parts.devices is not None:
         ready_info["devices"] = parts.devices.describe(parts.mic, parts.player)

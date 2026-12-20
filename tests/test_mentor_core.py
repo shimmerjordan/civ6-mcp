@@ -520,8 +520,8 @@ def _fake_qoder_backend(tmp_path, **kwargs):
     argv_log = tmp_path / "argv.json"
 
     class Proto(QoderProtocol):
-        def argv(self):
-            return [str(script), str(argv_log)] + super().argv()
+        def argv(self, effort=None):
+            return [str(script), str(argv_log)] + super().argv(effort)
 
     return StreamJsonCliBackend(
         "qodercn", sys.executable, Proto(model="auto"), workdir=tmp_path, **kwargs
@@ -565,6 +565,15 @@ def test_qoder_cli_backend_speaks_stream_json(tmp_path):
     assert deny["response"]["response"]["behavior"] == "deny"
 
 
+async def _spare_ready(backend, effort=None):
+    for _ in range(250):
+        spare = backend.spare_for(effort)
+        if spare is not None:
+            return spare
+        await asyncio.sleep(0.02)
+    return None
+
+
 def test_qoder_warm_spare_is_used_and_replaced(tmp_path):
     backend, _ = _fake_qoder_backend(tmp_path, spare_check_s=0.05)
     req = ChatRequest(
@@ -572,23 +581,19 @@ def test_qoder_warm_spare_is_used_and_replaced(tmp_path):
     )
 
     async def go():
-        await backend.prewarm()
-        for _ in range(200):
-            if backend._spare is not None:
-                break
-            await asyncio.sleep(0.02)
-        first = backend._spare
-        assert first is not None and first.alive
-        answer = "".join([d async for d in backend.stream(req)])
-        assert backend._spare is not first  # the spare answered and was not reused
-        for _ in range(200):
-            if backend._spare is not None:
-                break
-            await asyncio.sleep(0.02)
-        second = backend._spare
-        assert second is not None and second.alive  # a new spare is waiting
-        await backend.aclose()
-        assert backend._spare is None and not second.alive
+        try:
+            await backend.prewarm()
+            first = await _spare_ready(backend)
+            assert first is not None and first.alive
+            answer = "".join([d async for d in backend.stream(req)])
+            assert (
+                backend.spare_for() is not first
+            )  # the spare answered and was not reused
+            second = await _spare_ready(backend)
+            assert second is not None and second.alive  # a new spare is waiting
+        finally:
+            await backend.aclose()
+        assert backend.spare_for() is None and not second.alive
         return answer
 
     assert asyncio.run(go()) == "先造侦察兵。"
@@ -596,24 +601,76 @@ def test_qoder_warm_spare_is_used_and_replaced(tmp_path):
 
 def test_dead_spare_falls_back_to_a_fresh_process(tmp_path):
     backend, _ = _fake_qoder_backend(tmp_path, spare_check_s=60)
+    notes: list[str] = []
     req = ChatRequest(
-        system="规则", messages=[ChatMessage("user", "问题")], timeout_s=30
+        system="规则",
+        messages=[ChatMessage("user", "问题")],
+        timeout_s=30,
+        on_status=notes.append,
     )
 
     async def go():
-        await backend.prewarm()
-        for _ in range(200):
-            if backend._spare is not None:
-                break
-            await asyncio.sleep(0.02)
-        spare = backend._spare
-        spare.proc.stdin.close()  # the fake exits when its input closes
-        await spare.proc.wait()
-        answer = "".join([d async for d in backend.stream(req)])
-        await backend.aclose()
-        return answer
+        try:
+            await backend.prewarm()
+            spare = await _spare_ready(backend)
+            spare.proc.stdin.close()  # the fake exits when its input closes
+            await spare.proc.wait()
+            return "".join([d async for d in backend.stream(req)])
+        finally:
+            await backend.aclose()
 
     assert asyncio.run(go()) == "先造侦察兵。"
+    # The player is told the wait is a cold start, not a stuck model.
+    assert notes and notes[-1].startswith("正在启动 Qoder")
+
+
+def test_cli_spares_follow_each_roles_thinking_depth(tmp_path):
+    """The effort is fixed per CLI process, so each effort asked gets its own spare."""
+    backend, _ = _fake_qoder_backend(tmp_path, spare_check_s=0.05)
+    notes: list[str] = []
+
+    async def go():
+        try:
+            backend.prefer_effort(None, role="fast")
+            backend.prefer_effort("low", role="strategist")
+            await backend.prewarm()
+            plain = await _spare_ready(backend)
+            low = await _spare_ready(backend, "low")
+            assert plain is not None and low is not None and plain is not low
+            assert "--reasoning-effort" not in plain.args
+            assert low.args[low.args.index("--reasoning-effort") + 1] == "low"
+            # The player picks 快: the strategist's spare is swapped for one
+            # without thinking; the fast role's spare stays.
+            backend.prefer_effort("none", role="strategist")
+            off = await _spare_ready(backend, "none")
+            assert (
+                off is not None
+                and off.args[off.args.index("--thinking") + 1] == "disabled"
+            )
+            for _ in range(100):
+                if not low.alive:
+                    break
+                await asyncio.sleep(0.02)
+            assert backend.spare_for("low") is None and not low.alive
+            assert backend.spare_for() is plain and plain.alive
+            # A request for that depth takes that spare.
+            req = ChatRequest(
+                system="规则",
+                messages=[ChatMessage("user", "问题")],
+                timeout_s=30,
+                effort_override="none",
+                on_status=notes.append,
+            )
+            answer = "".join([d async for d in backend.stream(req)])
+            assert backend.spare_for("none") is not off
+            assert backend.spare_for() is plain
+            return answer
+        finally:
+            await backend.aclose()
+
+    assert asyncio.run(go()) == "先造侦察兵。"
+    # The spare had only just started: the wait is said to be the start-up.
+    assert notes and notes[0].startswith("Qoder 还在启动")
 
 
 def test_qoder_cli_lookup_rejects_the_ide_launcher(tmp_path, monkeypatch):
@@ -648,10 +705,51 @@ def test_routing_and_screenshot_heuristics():
     assert wants_strategist("详细分析一下我们怎么赢") and not wants_strategist(
         "这个单位该去哪"
     )
-    assert wants_screenshot("这个城市下一步造什么") and not wants_screenshot(
-        "现在科技该点什么"
-    )
+    # The game's own data first: a screenshot only when the question is about
+    # the screen itself, or points at something the mod has not described.
+    assert wants_screenshot("看看我屏幕上这个") and wants_screenshot("这张图里是什么")
+    assert not wants_screenshot("这个城市下一步造什么")
+    assert not wants_screenshot("现在科技该点什么")
+    assert wants_screenshot("鼠标指着的这块地怎么样")
+    assert not wants_screenshot("鼠标指着的这块地怎么样", knows_cursor=True)
+    assert wants_screenshot("截图看看我的城", knows_cursor=True)
     assert is_nothing("无。") and not is_nothing("先造开拓者")
+
+
+@pytest.mark.parametrize(
+    "text, level",
+    [
+        ("思考深度调到快", "fast"),
+        ("深度调快", "fast"),
+        ("把思考深度改成深一点", "deep"),
+        ("深度思考：中等。", "normal"),
+        ("请把深度设为默认吧", "normal"),
+        ("思考深度按模型页", "custom"),
+        ("深度分析一下局势", None),  # a real question
+        ("思考一下中国怎么打", None),
+        ("现在深度怎么样", None),
+        ("思考深度调到快一点然后告诉我下一步造什么", None),  # too long to be a command
+    ],
+)
+def test_depth_voice_commands(text, level):
+    from civ_mcp.mentor.brain.prompts import parse_depth_command
+
+    assert parse_depth_command(text) == level
+
+
+def test_depth_changes_the_strategist_prompt_and_effort():
+    from civ_mcp.mentor.brain.prompts import DEPTHS, depth_of, system_prompt
+
+    assert list(DEPTHS) == ["fast", "normal", "deep", "custom"]
+    assert depth_of("nonsense").key == "normal"  # the default
+    assert (depth_of("fast").effort, depth_of("normal").effort) == ("none", "low")
+    assert depth_of("deep").effort == "high" and depth_of("custom").effort is None
+    fast = system_prompt("strategist", depth="fast")
+    deep = system_prompt("strategist", depth="deep")
+    assert "两个要点" in fast and "一百五十字" in fast
+    assert "三到五个要点" in deep and "五百字" in deep
+    # Quick answers do not depend on the depth.
+    assert system_prompt("fast", depth="fast") == system_prompt("fast", depth="deep")
 
 
 @pytest.mark.parametrize(
@@ -841,7 +939,9 @@ def test_answer_shows_brief_steps_and_the_models_latest_thought(tmp_path):
         "thinking",
         "你：开局先造什么？\n没有对局数据 · 改问 DeepSeek-Flash…\n“用户问开局，我先看看首都周围的地形”",
     ) in hud.shown
-    assert hud.shown[-1] == ("answer", "先造侦察兵。")
+    # The finished answer stays up with where its data came from.
+    assert hud.shown[-1] == ("answer", "先造侦察兵。\n（数据：没有对局数据）")
+    assert dict(events)["answer_done"]["data_source"] == "没有对局数据"
 
 
 def test_deep_questions_go_to_the_strategist_with_an_acknowledgement(tmp_path):
@@ -1004,6 +1104,390 @@ def test_old_log_events_do_not_trigger_coaching(tmp_path):
         fh.write('Civ6McpObserverV2: CIV6_MCP_OBS|2|2|ev|turn_begin|0|1/1|{"turn":6}\n')
     asyncio.run(m.poll_game_once())
     assert len(spawned) == 1
+
+
+# ---------------------------------------------------------------------------
+# Memory, waiting, depth, data source (round nine)
+# ---------------------------------------------------------------------------
+
+
+def test_memory_folds_old_exchanges_into_a_summary_and_survives_a_restart(tmp_path):
+    from civ_mcp.mentor.brain.memory import ConversationMemory
+
+    path = tmp_path / "memory.json"
+    mem = ConversationMemory(path, keep=3, keep_chars=10_000)
+    for i in range(5):
+        mem.add(f"问题{i}？", f"答案{i}。补充说明{i}。", turn=10 + i)
+    assert [q for q, _ in mem.pairs] == ["问题2？", "问题3？", "问题4？"]
+    # Folded: the question and the answer's first sentence (its conclusion).
+    assert mem.summary == [
+        "第10回合 问：问题0？｜答：答案0。",
+        "第11回合 问：问题1？｜答：答案1。",
+    ]
+    msgs = mem.messages()
+    assert msgs[0].role == "developer"
+    assert msgs[0].text.startswith("【更早的对话（摘要）】\n第10回合")
+    assert [m.role for m in msgs[1:]] == ["user", "assistant"] * 3
+    again = ConversationMemory(path, keep=3, keep_chars=10_000)
+    assert again.pairs == mem.pairs and again.summary == mem.summary
+    assert again.stats() == {"recent": 3, "summarized": 2}
+
+    # Long exchanges are folded for size too, but never the two newest.
+    small = ConversationMemory(None, keep=6, keep_chars=50)
+    small.add("长问题" * 10, "长回答。" * 10, turn=1)
+    small.add("第二个", "回答二。", turn=1)
+    assert len(small.pairs) == 2
+    small.add("第三个", "回答三。", turn=1)
+    assert [q for q, _ in small.pairs] == ["第二个", "第三个"]
+
+
+def test_memory_keeps_interrupted_questions_and_forgets_another_game(tmp_path):
+    from civ_mcp.mentor.brain.memory import (
+        INTERRUPTED_EMPTY,
+        INTERRUPTED_MARK,
+        ConversationMemory,
+        Exchange,
+    )
+
+    mem = ConversationMemory(None)
+    mem.add("先造什么", "", turn=20, interrupted=True)
+    mem.add("城市怎么摆", "先在河边", turn=20, interrupted=True)
+    mem.add("没回答的", "", turn=20)  # a finished but empty answer is not kept
+    assert [m.text for m in mem.messages()] == [
+        "先造什么",
+        INTERRUPTED_EMPTY,
+        "城市怎么摆",
+        "先在河边" + INTERRUPTED_MARK,
+    ]
+    line = Exchange("问", "答。", 3, interrupted=True).summary_line()
+    assert line == "第3回合 问：问｜答：答。（被打断）"
+    mem.add("新的一局", "好。", turn=2)  # the turn went back a long way
+    assert mem.pairs == [("新的一局", "好。")] and mem.summary == []
+
+    path = tmp_path / "memory.json"
+    old = ConversationMemory(path)
+    old.add("很久以前", "那时候。", turn=1)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["saved_at"] -= 13 * 3600
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert ConversationMemory(path).pairs == []  # too old to be the same game
+
+
+def test_typical_times_are_a_moving_average_kept_on_disk(tmp_path):
+    from civ_mcp.mentor.brain.steps import TypicalTimes
+
+    path = tmp_path / "timings.json"
+    times = TypicalTimes(path)
+    key = TypicalTimes.key("qodercn", "low")
+    assert (
+        key == "qodercn|low" and TypicalTimes.key("openai:gpt", None) == "openai:gpt|"
+    )
+    times.update(key, 10.0)
+    times.update(key, 20.0)
+    times.update(key, -1.0)  # nonsense is ignored
+    assert times.get(key) == pytest.approx(13.0)
+    assert TypicalTimes(path).get(key) == pytest.approx(13.0)
+
+
+def test_step_trail_counts_the_wait_and_says_what_holds_it_up():
+    from civ_mcp.mentor.brain.steps import HINT, StepTrail
+
+    now = [0.0]
+    changes: list[str] = []
+    trail = StepTrail(
+        lambda t: changes.append(t.caption()),
+        clock=lambda: now[0],
+        typical=lambda backend: 20.0 if backend == "qodercn" else None,
+    )
+    trail.question = "怎么赢？"
+    trail.attempt("qodercn")
+    now[0] = 0.5
+    assert trail.line() == "问 qodercn…"  # under a second: no counter yet
+    now[0] = 3.0
+    before = len(changes)
+    trail.tick()
+    assert len(changes) == before + 1  # the seconds move on by themselves
+    assert trail.line() == "问 qodercn 3 秒（通常 20 秒）…"
+    trail.status("Qoder 还在启动（已 3 秒，通常约 15 秒）")
+    assert trail.caption().splitlines() == [
+        "你：怎么赢？",
+        "问 qodercn 3 秒（通常 20 秒）…",
+        "Qoder 还在启动（已 3 秒，通常约 15 秒）",
+    ]
+    now[0] = 11.0
+    trail.reasoning("先看看科技。")
+    assert trail.note == ""  # it thinks, so it has started
+    assert trail.line() == "问 qodercn 11 秒（通常 20 秒，已想 6 字）…"
+    assert trail.hint() == HINT and trail.caption().endswith(HINT)
+    trail.first_words()
+    assert trail.hint() == "" and trail.slow_start  # a start-up wait is no usual time
+    trail.close()
+    before = len(changes)
+    trail.tick()
+    assert len(changes) == before
+
+
+def test_caption_stays_up_long_enough_to_read():
+    from civ_mcp.mentor.hud.overlay import (
+        READ_MAX_S,
+        READ_MIN_S,
+        hide_at,
+        reading_seconds,
+    )
+
+    assert reading_seconds("好。") == READ_MIN_S
+    assert reading_seconds("字" * 100) == pytest.approx(23.0)
+    assert reading_seconds("字" * 100, chars_per_s=10) == pytest.approx(13.0)
+    assert reading_seconds("字 " * 100) == reading_seconds(
+        "字" * 100
+    )  # spaces are free
+    assert reading_seconds("字" * 2000) == READ_MAX_S
+    assert hide_at("answer", "字" * 100, 100.0) == pytest.approx(123.0)
+    assert hide_at("answer", "字" * 100, 100.0, speaking=True) == 0.0  # while spoken
+    assert hide_at("error", "x", 100.0) == 106.0
+    assert hide_at("thinking", "x", 100.0) == 0.0
+
+
+def test_cli_prompt_keeps_the_messages_in_order():
+    from civ_mcp.mentor.llm.base import flatten_for_cli
+
+    req = ChatRequest(
+        system="规则",
+        messages=[
+            ChatMessage("developer", "对局背景"),
+            ChatMessage(
+                "developer", "【更早的对话（摘要）】\n第1回合 问：甲｜答：乙。"
+            ),
+            ChatMessage("user", "先造什么？"),
+            ChatMessage("assistant", "先造侦察兵。"),
+            ChatMessage("developer", "实时局势"),
+            ChatMessage("user", "那第二座城呢？"),
+        ],
+    )
+    assert flatten_for_cli(req, include_system=True) == "\n\n".join(
+        [
+            "【回答规则】\n规则",
+            "对局背景",
+            "【更早的对话（摘要）】\n第1回合 问：甲｜答：乙。",
+            "【之前的对话】\n玩家：先造什么？\n导师：先造侦察兵。",
+            "实时局势",
+            "那第二座城呢？",
+        ]
+    )
+
+
+def test_router_lets_the_thinking_depth_override_a_rows_effort():
+    from civ_mcp.mentor.llm.router import RouteOpts
+
+    seen: list[str] = []
+
+    class _Seeing(_FakeBackend):
+        async def stream(self, req):
+            seen.append(req.reasoning_effort)
+            async for p in super().stream(req):
+                yield p
+
+    router = RoleRouter(
+        "strategist",
+        _role(),
+        [_Seeing("openai:gpt", ["好"])],
+        opts=[RouteOpts(effort="medium")],
+    )
+    asyncio.run(router.complete(router.request("s", [ChatMessage("user", "q")])))
+    req = router.request("s", [ChatMessage("user", "q")], effort_override="none")
+    asyncio.run(router.complete(req))
+    assert seen == ["medium", "none"]
+
+    prefs: list[tuple] = []
+
+    class _Cli(_FakeBackend):
+        def prefer_effort(self, effort, role=""):
+            prefs.append((effort, role))
+
+    RoleRouter("strategist", _role(), [_Cli("qodercn")]).prefer_effort("high")
+    assert prefs == [("high", "strategist")]
+
+
+def test_an_interrupted_answer_is_remembered_for_the_next_question(tmp_path):
+    from civ_mcp.mentor.brain.memory import INTERRUPTED_MARK
+
+    router = _Router(["先造", "侦察兵，", "然后", "造开拓者。"], delay=0.05)
+    events: list[tuple[str, dict]] = []
+    memory = tmp_path / "memory.json"
+    m = _mentor(
+        router,
+        tmp_path,
+        memory_path=memory,
+        on_event=lambda kind, data: events.append((kind, data)),
+    )
+
+    async def go():
+        m.ask("开局先造什么？", speak=False)
+        for _ in range(200):
+            if any(kind == "answer_partial" for kind, _ in events):
+                break
+            await asyncio.sleep(0.01)
+        assert m.interrupt() is True
+        await asyncio.sleep(0.05)
+        router.pieces, router.delay = ["好的，那就先造开拓者。"], 0.0
+        return await m.answer("补充一下，我在河边", speak=False)
+
+    assert asyncio.run(go()) == "好的，那就先造开拓者。"
+    cancelled = dict(events)["answer_cancelled"]
+    assert cancelled["remembered"] is True and cancelled["text"].startswith("先造")
+    msgs = router.requests[-1].messages
+    assert [x.role for x in msgs] == ["user", "assistant", "developer", "user"]
+    assert msgs[0].text == "开局先造什么？"
+    assert msgs[1].text.startswith("先造") and msgs[1].text.endswith(INTERRUPTED_MARK)
+    # Restarting the mentor (changing a setting does) forgets nothing.
+    again = _mentor(_Router([]), tmp_path, memory_path=memory)
+    assert [q for q, _ in again.conversation.pairs] == [
+        "开局先造什么？",
+        "补充一下，我在河边",
+    ]
+
+
+def test_saying_the_depth_changes_it_without_asking_a_model(tmp_path):
+    fast = _Router(["不该回答。"])
+    deep = _Router(["不该回答。"])
+    prefs: list = []
+    deep.prefer_effort = prefs.append  # type: ignore[attr-defined]
+    events: list[tuple[str, dict]] = []
+    m = _mentor(
+        fast,
+        tmp_path,
+        strategist=deep,
+        on_event=lambda kind, data: events.append((kind, data)),
+    )
+
+    async def go():
+        out = await m.answer("思考深度调到快", source="voice")
+        await asyncio.gather(*list(m._background))
+        return out
+
+    assert asyncio.run(go()) == ""
+    assert not fast.requests and not deep.requests
+    assert m.depth == "fast" and m.cfg.coach.depth == "fast"
+    assert prefs == ["none"]  # the deep model's spare starts without thinking
+    assert dict(events)["depth"] == {
+        "level": "fast",
+        "label": "快",
+        "source": "voice",
+        "changed": True,
+    }
+    assert (
+        m.parts.tts.spoken[-1]
+        == "好，思考深度调成快。深度问题也不再长时间思考，几秒内回答。"
+    )
+
+    # Deep analysis at 快: no "let me think", a short answer, no thinking.
+    deep.prefer_effort = lambda effort: None  # type: ignore[attr-defined]
+    deep.pieces = ["走科技。"]
+    m.parts.tts.spoken.clear()
+    asyncio.run(m.answer("详细分析一下胜利路线"))
+    (req,) = deep.requests
+    assert req.effort_override == "none" and "两个要点" in req.system
+    assert m.parts.tts.spoken == ["走科技。"]
+
+
+def test_the_in_game_depth_buttons_reach_the_mentor(tmp_path):
+    events: list[tuple[str, dict]] = []
+    m = _mentor(
+        _Router([]), tmp_path, on_event=lambda kind, data: events.append((kind, data))
+    )
+
+    async def go():
+        await m._on_events(
+            [
+                StoreEvent("depth", {"level": "deep"}),
+                StoreEvent("depth", {"level": "deep"}),
+                StoreEvent("depth", {"level": "loud"}),
+            ]
+        )
+        await asyncio.gather(*list(m._background))
+
+    asyncio.run(go())
+    assert m.depth == "deep"
+    # The in-game panel cannot show a reply, so the mentor says it.
+    assert m.parts.tts.spoken == [
+        "好，思考深度调成深。深度问题会想得很久，适合回合间隙。",
+        "思考深度已经是深。",
+    ]
+    assert ("error", {"text": "未知的思考深度：loud"}) in events
+
+
+def test_screenshot_only_when_the_game_data_cannot_answer(tmp_path):
+    from civ_mcp.mentor.brain.steps import StepTrail
+    from civ_mcp.mentor.game.briefing import GameContext
+
+    class _Shot:
+        data = b"\xff\xd8jpeg"
+        mime = "image/jpeg"
+
+    shots: list[dict] = []
+
+    def capture(**kw):
+        shots.append(kw)
+        return _Shot(), ""
+
+    m = _mentor(_Router(["好。"]), tmp_path, capture_fn=capture)
+    m.cfg.vision.on_keypress = True
+
+    def decide(text, source="mod", cursor=False):
+        m.store.knows_cursor = lambda: cursor  # type: ignore[method-assign]
+        ctx = GameContext("", "实时", source, "标签")
+        images, extra, _ = asyncio.run(
+            m._maybe_screenshot(
+                text, ctx, m.parts.fast, StepTrail(), tr.UtteranceTrace("q"), None
+            )
+        )
+        return bool(images), extra
+
+    assert decide("这个城市下一步造什么") == (False, "")
+    assert decide("看看我屏幕上这个") == (True, "游戏截图")
+    assert decide("鼠标指着的这块地怎么样", cursor=True) == (False, "")
+    assert decide("鼠标指着的这块地怎么样") == (True, "游戏截图")
+    assert decide("这个城市下一步造什么", source="none") == (True, "游戏截图")
+    assert len(shots) == 3
+
+
+def test_answer_says_where_its_data_came_from_and_what_was_cached(tmp_path):
+    class _Usage:
+        def __init__(self, i, c, o):
+            self.input_tokens, self.cached_tokens, self.output_tokens = i, c, o
+
+    class _Backend:
+        name = "openai:gpt"
+        last_usage = None
+
+    backend = _Backend()
+    router = _Router(["先造开拓者。"])
+    router.backends = [backend]
+    router.last_backend = backend.name
+    plain_stream = router.stream
+
+    async def stream(req):
+        async for p in plain_stream(req):
+            yield p
+        backend.last_usage = _Usage(1200, 1024, 30)
+
+    router.stream = stream  # type: ignore[method-assign]
+    events: list[tuple[str, dict]] = []
+    m = _mentor(
+        router, tmp_path, on_event=lambda kind, data: events.append((kind, data))
+    )
+    asyncio.run(m.answer("先造什么？", speak=False))
+    done = dict(events)["answer_done"]
+    assert done["usage"] == {"input": 1200, "cached": 1024, "output": 30}
+    assert done["data_source"] == "没有对局数据"
+    assert done["memory"] == {"recent": 1, "summarized": 0}
+    live = router.requests[-1].messages[-2]
+    assert live.role == "developer" and "\n数据来源：没有对局数据\n" in live.text
+
+    router.stream = plain_stream  # type: ignore[method-assign]  # no new usage reported
+    events.clear()
+    asyncio.run(m.answer("然后呢？", speak=False))
+    assert "usage" not in dict(events)["answer_done"]
 
 
 def test_trace_summary_reports_stage_latencies():
